@@ -13,28 +13,35 @@ use serde_json::{Map, Value};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Exclusive OS advisory lock bound to `<target>.lock`.
+/// Default advisory lock path `<target>.lock`.
+pub fn default_lock_path(target: &Path) -> PathBuf {
+    let mut lock_name = target.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    PathBuf::from(lock_name)
+}
+
+/// Exclusive OS advisory lock bound to an explicit lock file path.
 struct ExclusiveLock {
     file: File,
 }
 
 impl ExclusiveLock {
-    fn acquire(target: &Path) -> Result<Self, String> {
-        if let Some(parent) = target.parent()
+    fn acquire_at(lock_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = lock_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("create directory {}: {error}", parent.display()))?;
         }
-        let mut lock_name = target.as_os_str().to_os_string();
-        lock_name.push(".lock");
-        let lock_path = PathBuf::from(lock_name);
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(lock_path)
             .map_err(|error| format!("open lock file {}: {error}", lock_path.display()))?;
         lock_file_exclusive(&file)
             .map_err(|error| format!("lock {}: {error}", lock_path.display()))?;
@@ -139,23 +146,52 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// Reads any JSON value from `path`, stripping a leading UTF-8 BOM (`\u{feff}`),
+/// returning `Ok(None)` if the file does not exist yet.
+pub fn read_json_value(path: &Path) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value: Value = serde_json::from_str(clean)
+        .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    Ok(Some(value))
+}
+
 /// Reads a JSON object from `path`, returning an empty map if the file does not
 /// exist yet, or an error if the file is unreadable, malformed, or not an object.
 pub fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
-    };
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    match value {
-        Value::Object(map) => Ok(map),
-        _ => Err(format!(
+    match read_json_value(path)? {
+        None => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map),
+        Some(_) => Err(format!(
             "{} must contain a top-level JSON object",
             path.display()
         )),
     }
+}
+
+/// Acquires an exclusive advisory lock on `lock_path`, reads `path` (or starts
+/// from `{}` if absent), applies `mutate`, writes atomically via a temp file +
+/// rename, and returns the updated object.
+pub fn patch_json_file_with_lock<F>(
+    path: &Path,
+    lock_path: &Path,
+    mutate: F,
+) -> Result<Map<String, Value>, String>
+where
+    F: FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+{
+    let _lock = ExclusiveLock::acquire_at(lock_path)?;
+    let mut map = read_json_object(path)?;
+    mutate(&mut map)?;
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(map.clone()))
+        .map_err(|error| format!("serialize {}: {error}", path.display()))?;
+    rendered.push('\n');
+    write_atomic(path, rendered.as_bytes())?;
+    Ok(map)
 }
 
 /// Acquires an exclusive advisory lock on `<path>.lock`, reads `path` (or starts
@@ -165,14 +201,30 @@ pub fn patch_json_file<F>(path: &Path, mutate: F) -> Result<Map<String, Value>, 
 where
     F: FnOnce(&mut Map<String, Value>) -> Result<(), String>,
 {
-    let _lock = ExclusiveLock::acquire(path)?;
-    let mut map = read_json_object(path)?;
-    mutate(&mut map)?;
-    let mut rendered = serde_json::to_string_pretty(&Value::Object(map.clone()))
+    patch_json_file_with_lock(path, &default_lock_path(path), mutate)
+}
+
+/// Acquires an exclusive advisory lock on `lock_path`, reads any JSON value
+/// (supporting top-level Arrays as well as Objects), applies `mutate`, writes
+/// atomically via a temp file + rename, and returns the updated value.
+pub fn patch_json_value_file<D, F>(
+    path: &Path,
+    lock_path: &Path,
+    default_value: D,
+    mutate: F,
+) -> Result<Value, String>
+where
+    D: FnOnce() -> Value,
+    F: FnOnce(&mut Value) -> Result<(), String>,
+{
+    let _lock = ExclusiveLock::acquire_at(lock_path)?;
+    let mut value = read_json_value(path)?.unwrap_or_else(default_value);
+    mutate(&mut value)?;
+    let mut rendered = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("serialize {}: {error}", path.display()))?;
     rendered.push('\n');
     write_atomic(path, rendered.as_bytes())?;
-    Ok(map)
+    Ok(value)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -313,6 +365,46 @@ mod tests {
         fs::write(&array_json, original_array).unwrap();
         assert!(patch_json_file(&array_json, |_| Ok(())).is_err());
         assert_eq!(fs::read_to_string(&array_json).unwrap(), original_array);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strips_utf8_bom_supports_custom_lock_path_and_array_roots() {
+        let dir = temp_dir("bom-lock-array");
+        let bom_path = dir.join("bom.json");
+        fs::write(&bom_path, "\u{feff}{\"a\": 1}").unwrap();
+        let obj = read_json_object(&bom_path).unwrap();
+        assert_eq!(obj["a"], json!(1));
+
+        let target = dir.join("mcp.json");
+        let custom_lock = dir.join(".mcp.json.lock");
+        patch_json_file_with_lock(&target, &custom_lock, |map| {
+            map.insert("version".into(), json!(1));
+            Ok(())
+        })
+        .unwrap();
+        assert!(custom_lock.exists(), "custom lock file must be created");
+        assert!(
+            !default_lock_path(&target).exists(),
+            "default lock file must not be created when custom lock path is used"
+        );
+
+        let workspaces_path = dir.join("workspaces.json");
+        fs::write(&workspaces_path, "\u{feff}[{\"name\":\"fast\"}]").unwrap();
+        let updated = patch_json_value_file(
+            &workspaces_path,
+            &default_lock_path(&workspaces_path),
+            || Value::Array(Vec::new()),
+            |val| {
+                let arr = val.as_array_mut().ok_or("expected array")?;
+                arr.push(json!({"name": "slow"}));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.as_array().unwrap().len(), 2);
+        assert_eq!(read_json_value(&workspaces_path).unwrap(), Some(updated));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -6,6 +6,7 @@
 //! `None` when `launch.host.is_some()`).
 
 pub mod defaults;
+pub mod features;
 pub mod git_env;
 pub mod lock;
 pub mod modes;
@@ -33,6 +34,11 @@ pub fn resolve_agent_dir(launch: &Launch) -> Option<PathBuf> {
 /// Path to `<agent_dir>/settings.json`.
 pub fn settings_file(agent_dir: &Path) -> PathBuf {
     agent_dir.join("settings.json")
+}
+
+/// Path to `<agent_dir>/workspaces.json`.
+pub fn workspaces_file(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("workspaces.json")
 }
 
 /// Well-known configuration files in `<agent_dir>`: `(label, path, previewable)`.
