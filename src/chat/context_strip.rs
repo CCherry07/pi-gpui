@@ -219,8 +219,12 @@ impl ChatView {
         self.composer.update(cx, |composer, cx| composer.clear(cx));
         cx.notify();
 
-        let create =
-            cx.background_spawn(async move { worktree::create(&parent_workspace, &branch_for_task) });
+        let settings = crate::settings::Settings::get(cx);
+        let git = settings.resolved_git_executable();
+        let checkout_submodules = settings.worktree_checkout_submodules;
+        let create = cx.background_spawn(async move {
+            worktree::create_with_options(&parent_workspace, &branch_for_task, &git, checkout_submodules)
+        });
         self._git_context_task = cx.spawn(async move |this, cx| {
             let result = create.await;
             this.update(cx, |this, cx| {

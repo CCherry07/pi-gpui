@@ -80,12 +80,11 @@ pub fn parse_porcelain(output: &str) -> Vec<WorktreeInfo> {
     entries
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
+fn run_git_with(git: &Path, repo: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new(git);
+    command.current_dir(repo).args(args);
+    crate::platform::hide_console(&mut command);
+    let output = command.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
@@ -99,19 +98,33 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Lists all git worktrees belonging to the repository containing `workspace`.
 pub fn list(workspace: &Path) -> Result<Vec<WorktreeInfo>, String> {
-    let stdout = run_git(workspace, &["worktree", "list", "--porcelain"])?;
+    list_with_git(workspace, Path::new("git"))
+}
+
+pub fn list_with_git(workspace: &Path, git: &Path) -> Result<Vec<WorktreeInfo>, String> {
+    let stdout = run_git_with(git, workspace, &["worktree", "list", "--porcelain"])?;
     Ok(parse_porcelain(&stdout))
 }
 
 /// Creates a new isolated worktree for `branch_name` under
 /// `<repo_parent>/.pi-worktrees/<repo_name>/<slug>`. If the branch already
 /// exists locally, checks it out; otherwise creates a new branch from HEAD.
+#[allow(dead_code)]
 pub fn create(workspace: &Path, branch_name: &str) -> Result<PathBuf, String> {
+    create_with_options(workspace, branch_name, Path::new("git"), false)
+}
+
+pub fn create_with_options(
+    workspace: &Path,
+    branch_name: &str,
+    git: &Path,
+    checkout_submodules: bool,
+) -> Result<PathBuf, String> {
     let branch = branch_name.trim();
     if branch.is_empty() {
         return Err("Branch name cannot be empty.".to_string());
     }
-    let root_raw = run_git(workspace, &["rev-parse", "--show-toplevel"])?;
+    let root_raw = run_git_with(git, workspace, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root_raw.trim());
     let repo_name = root
         .file_name()
@@ -129,25 +142,48 @@ pub fn create(workspace: &Path, branch_name: &str) -> Result<PathBuf, String> {
         suffix += 1;
     }
 
-    let branch_exists = run_git(
+    let branch_exists = run_git_with(
+        git,
         &root,
-        &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
     )
     .is_ok();
 
     let target_str = target.to_string_lossy().into_owned();
     if branch_exists {
-        run_git(&root, &["worktree", "add", &target_str, branch])?;
+        run_git_with(git, &root, &["worktree", "add", &target_str, branch])?;
     } else {
-        run_git(&root, &["worktree", "add", "-b", branch, &target_str])?;
+        run_git_with(git, &root, &["worktree", "add", "-b", branch, &target_str])?;
     }
-    Ok(std::fs::canonicalize(&target).unwrap_or(target))
+    let created = std::fs::canonicalize(&target).unwrap_or(target);
+    if checkout_submodules {
+        let _ = run_git_with(
+            git,
+            &created,
+            &["submodule", "update", "--init", "--recursive"],
+        );
+    }
+    Ok(created)
 }
 
 /// Removes an existing non-main worktree cleanly.
+#[allow(dead_code)]
 pub fn remove(workspace: &Path, worktree_path: &Path) -> Result<(), String> {
+    remove_with_git(workspace, worktree_path, Path::new("git"))
+}
+
+pub fn remove_with_git(
+    workspace: &Path,
+    worktree_path: &Path,
+    git: &Path,
+) -> Result<(), String> {
     let target = worktree_path.to_string_lossy().into_owned();
-    run_git(workspace, &["worktree", "remove", &target])?;
+    run_git_with(git, workspace, &["worktree", "remove", &target])?;
     Ok(())
 }
 

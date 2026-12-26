@@ -5934,7 +5934,8 @@ impl HubView {
         let input = cx.new(|cx| TextInput::single_line(t!("worktree-branch-placeholder"), cx));
         let focus = input.read(cx).focus_handle(cx);
         let load_repo = repo.clone();
-        let load = cx.background_spawn(async move { worktree::list(&load_repo) });
+        let git = Settings::get(cx).resolved_git_executable();
+        let load = cx.background_spawn(async move { worktree::list_with_git(&load_repo, &git) });
         let task = cx.spawn(async move |this, cx| {
             let result = load.await;
             this.update(cx, |this, cx| {
@@ -5975,7 +5976,12 @@ impl HubView {
         pop.busy = true;
         pop.error = None;
         let branch_for_task = branch.clone();
-        let create = cx.background_spawn(async move { worktree::create(&repo, &branch_for_task) });
+        let settings = Settings::get(cx);
+        let git = settings.resolved_git_executable();
+        let checkout_submodules = settings.worktree_checkout_submodules;
+        let create = cx.background_spawn(async move {
+            worktree::create_with_options(&repo, &branch_for_task, &git, checkout_submodules)
+        });
         pop._task = cx.spawn(async move |this, cx| {
             let result = create.await;
             this.update(cx, |this, cx| match result {
@@ -6010,9 +6016,10 @@ impl HubView {
         pop.busy = true;
         pop.error = None;
         let target = worktree_path.clone();
+        let git = Settings::get(cx).resolved_git_executable();
         let remove = cx.background_spawn(async move {
-            worktree::remove(&repo, &target)?;
-            worktree::list(&repo)
+            worktree::remove_with_git(&repo, &target, &git)?;
+            worktree::list_with_git(&repo, &git)
         });
         pop._task = cx.spawn(async move |this, cx| {
             let result = remove.await;

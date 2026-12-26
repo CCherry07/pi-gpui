@@ -22,8 +22,24 @@ use crate::ui::{AnimationTicker, SyntaxColors};
 /// Lines drawn per file; the rest is summarized. Keeps a huge generated
 /// file from building thousands of elements.
 const MAX_LINES_PER_FILE: usize = 1_500;
-/// Untracked files larger than this are listed without content.
-const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
+
+/// Options loaded from `Settings` for refreshing the Changes panel.
+#[derive(Clone, Debug)]
+pub struct DiffLoadOptions {
+    pub git_executable: PathBuf,
+    pub ignore_whitespace: bool,
+    pub max_bytes: u64,
+}
+
+impl Default for DiffLoadOptions {
+    fn default() -> Self {
+        Self {
+            git_executable: PathBuf::from("git"),
+            ignore_whitespace: false,
+            max_bytes: 512 * 1024,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileStatus {
@@ -278,7 +294,14 @@ impl DiffPanel {
             return;
         }
         self.refreshing = true;
-        let load = cx.background_spawn(async move { load_changes(&workspace) });
+        let settings = Settings::get(cx);
+        let options = DiffLoadOptions {
+            git_executable: settings.resolved_git_executable(),
+            ignore_whitespace: settings.diff_ignore_whitespace,
+            max_bytes: settings.diff_max_bytes(),
+        };
+        let load =
+            cx.background_spawn(async move { load_changes_with_options(&workspace, &options) });
         self._task = cx.spawn(async move |this, cx| {
             let result = load.await;
             this.update(cx, |this, cx| {
@@ -509,7 +532,10 @@ impl DiffPanel {
 
     fn render_file_lines(&self, file: &FileDiff, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let font = Settings::get(cx).buffer_font_family.clone();
+        let settings = Settings::get(cx);
+        let font = settings.buffer_font_family.clone();
+        let show_raw_headers = settings.diff_show_raw_headers;
+        let wrap_lines = settings.diff_wrap_lines;
         if file.binary {
             return div()
                 .px(px(28.))
@@ -544,7 +570,19 @@ impl DiffPanel {
             .zip(texts)
             .zip(highlights)
             .enumerate()
-            .map(|(line_index, ((line, text), spans))| {
+            .filter_map(|(line_index, ((line, text), spans))| {
+                if line.kind == LineKind::Hunk && !show_raw_headers {
+                    if line_index == 0 {
+                        return None;
+                    }
+                    return Some(
+                        div()
+                            .h(px(1.))
+                            .my(px(2.))
+                            .bg(colors.border_variant)
+                            .into_any_element(),
+                    );
+                }
                 let (sign, background, text_color) = match line.kind {
                     LineKind::Hunk => (
                         "",
@@ -571,7 +609,7 @@ impl DiffPanel {
                     .as_ref()
                     .is_some_and(|d| d.path == file.path && d.line_index == line_index);
 
-                v_flex()
+                Some(v_flex()
                     .child(
                         h_flex()
                             .id(ElementId::Name(
@@ -624,6 +662,7 @@ impl DiffPanel {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .pr(px(6.))
+                                    .when(!wrap_lines, |this| this.whitespace_nowrap())
                                     .text_color(text_color)
                                     // Keeps empty lines one line tall.
                                     .child(if text.is_empty() {
@@ -726,6 +765,7 @@ impl DiffPanel {
                                 ),
                         )
                     })
+                    .into_any_element())
             });
         v_flex()
             .mx(px(4.))
@@ -909,31 +949,46 @@ impl Render for DiffPanel {
 }
 
 /// `Ok(None)` when the folder is not inside a git work tree.
-fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
-    let root = match git(workspace, &["rev-parse", "--show-toplevel"]) {
+pub fn load_changes_with_options(
+    workspace: &Path,
+    options: &DiffLoadOptions,
+) -> Result<Option<Changes>, String> {
+    let git_bin = options.git_executable.as_path();
+    let root = match git_with_executable(git_bin, workspace, &["rev-parse", "--show-toplevel"]) {
         Ok(output) => remote_path::beside(workspace, output.trim_end_matches(['\n', '\r'])),
         Err(GitError::Failed(_)) => return Ok(None),
         Err(GitError::Spawn(error)) => return Err(error),
     };
-    let base = head_base(&root).map_err(GitError::message)?;
-    let diff = git(
+    let base = head_base_with(git_bin, &root).map_err(GitError::message)?;
+    let mut diff_args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--find-renames",
+    ];
+    if options.ignore_whitespace {
+        diff_args.push("-w");
+    }
+    diff_args.push(&base);
+    let diff = git_with_executable(git_bin, &root, &diff_args).map_err(GitError::message)?;
+    let mut files = parse_diff(&diff);
+    for file in &mut files {
+        let approx_bytes: u64 = file.lines.iter().map(|line| line.text.len() as u64 + 1).sum();
+        if approx_bytes > options.max_bytes {
+            file.binary = true;
+            file.lines.clear();
+        }
+    }
+    let untracked = git_with_executable(
+        git_bin,
         &root,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--find-renames",
-            &base,
-        ],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
     )
     .map_err(GitError::message)?;
-    let mut files = parse_diff(&diff);
-    let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])
-        .map_err(GitError::message)?;
     for path in untracked.split('\0').filter(|path| !path.is_empty()) {
-        files.push(untracked_file(&root, path));
+        files.push(untracked_file(&root, path, options.max_bytes));
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(Some(Changes { root, files }))
@@ -941,11 +996,17 @@ fn load_changes(workspace: &Path) -> Result<Option<Changes>, String> {
 
 /// What to diff against: HEAD, or the empty tree in a fresh repository.
 fn head_base(root: &Path) -> Result<String, GitError> {
-    match git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+    head_base_with(Path::new("git"), root)
+}
+
+fn head_base_with(git_bin: &Path, root: &Path) -> Result<String, GitError> {
+    match git_with_executable(git_bin, root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
         Ok(_) => Ok("HEAD".to_string()),
-        Err(_) => Ok(git(root, &["hash-object", "-t", "tree", "/dev/null"])?
-            .trim()
-            .to_string()),
+        Err(_) => Ok(
+            git_with_executable(git_bin, root, &["hash-object", "-t", "tree", "/dev/null"])?
+                .trim()
+                .to_string(),
+        ),
     }
 }
 
@@ -1116,13 +1177,36 @@ impl GitError {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> Result<String, GitError> {
-    let output = place::git(directory, arguments).map_err(|error| {
-        GitError::Spawn(if place::is_offline(&error) {
-            error.to_string()
-        } else {
-            t!("changes-could-not-run-git", error = error)
-        })
-    })?;
+    git_with_executable(Path::new("git"), directory, arguments)
+}
+
+fn git_with_executable(
+    git_executable: &Path,
+    directory: &Path,
+    arguments: &[&str],
+) -> Result<String, GitError> {
+    let output = if remote_path::is_remote(directory) || git_executable == Path::new("git") {
+        place::git(directory, arguments).map_err(|error| {
+            GitError::Spawn(if place::is_offline(&error) {
+                error.to_string()
+            } else {
+                t!("changes-could-not-run-git", error = error)
+            })
+        })?
+    } else {
+        let mut command = std::process::Command::new(git_executable);
+        command.current_dir(directory).args(arguments);
+        crate::platform::hide_console(&mut command);
+        let out = command
+            .output()
+            .map_err(|error| GitError::Spawn(t!("changes-could-not-run-git", error = error)))?;
+        place::Output {
+            success: out.status.success(),
+            status: out.status.to_string(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }
+    };
     if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GitError::Failed(if stderr.is_empty() {
@@ -1134,7 +1218,7 @@ fn git(directory: &Path, arguments: &[&str]) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn untracked_file(root: &Path, path: &str) -> FileDiff {
+fn untracked_file(root: &Path, path: &str, max_bytes: u64) -> FileDiff {
     let mut file = FileDiff {
         path: path.to_string(),
         old_path: None,
@@ -1145,9 +1229,8 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
         lines: Vec::new(),
     };
     let full_path = root.join(path);
-    let too_big =
-        place::metadata(&full_path).is_ok_and(|metadata| metadata.len > MAX_UNTRACKED_BYTES);
-    match place::read(&full_path, MAX_UNTRACKED_BYTES) {
+    let too_big = place::metadata(&full_path).is_ok_and(|metadata| metadata.len > max_bytes);
+    match place::read(&full_path, max_bytes) {
         Ok(bytes) if !too_big && !bytes.contains(&0) => {
             let text = String::from_utf8_lossy(&bytes);
             file.lines = text
@@ -1741,5 +1824,52 @@ Binary files a/logo.png and b/logo.png differ
             "src/my_todos.ts",
             &rel_target
         ));
+    }
+
+    #[test]
+    fn respects_ignore_whitespace_and_max_bytes() {
+        let repo = TestFolder::new("diff-options");
+        repo.git(&["init", "-q"]);
+        repo.write("ws.txt", "hello world\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+
+        // Whitespace-only edit + oversized untracked text file.
+        repo.write("ws.txt", "hello   world\n");
+        repo.write("big.txt", &"x".repeat(2048));
+
+        let with_ws = load_changes_with_options(
+            &repo.0,
+            &DiffLoadOptions {
+                git_executable: PathBuf::from("git"),
+                ignore_whitespace: false,
+                max_bytes: 512,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            with_ws.files.iter().any(|f| f.path == "ws.txt" && f.additions > 0),
+            "expected ws.txt diff when ignore_whitespace is false"
+        );
+        let big = with_ws.files.iter().find(|f| f.path == "big.txt").unwrap();
+        assert!(big.binary, "expected big.txt > 512B to be capped as binary/skipped");
+
+        let ignore_ws = load_changes_with_options(
+            &repo.0,
+            &DiffLoadOptions {
+                git_executable: PathBuf::from("git"),
+                ignore_whitespace: true,
+                max_bytes: 4096,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !ignore_ws.files.iter().any(|f| f.path == "ws.txt" && f.additions > 0),
+            "expected whitespace-only change to be ignored when ignore_whitespace is true"
+        );
+        let big_allowed = ignore_ws.files.iter().find(|f| f.path == "big.txt").unwrap();
+        assert!(!big_allowed.binary, "expected big.txt <= 4096B to load text lines");
     }
 }

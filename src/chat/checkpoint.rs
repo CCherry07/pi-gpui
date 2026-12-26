@@ -46,18 +46,123 @@ fn sanitize_ref_segment(raw: &str) -> String {
     }
 }
 
+const DEFAULT_MAX_UNTRACKED_BYTES: u64 = 25 * 1024 * 1024;
+
+fn git_cmd(git: &Path, workspace: &Path) -> Command {
+    let mut cmd = Command::new(git);
+    cmd.current_dir(workspace);
+    crate::platform::hide_console(&mut cmd);
+    cmd
+}
+
+/// Populates `tmp_index` with all tracked changes/deletions plus untracked
+/// non-ignored files whose size is at most `max_untracked_bytes`, leaving the
+/// repository's real `.git/index` completely untouched.
+fn stage_snapshot_into_temp_index(
+    workspace: &Path,
+    git: &Path,
+    tmp_index: &Path,
+    max_untracked_bytes: u64,
+) -> bool {
+    if let Ok(index_path_out) = git_cmd(git, workspace)
+        .args(["rev-parse", "--git-path", "index"])
+        .output()
+        && index_path_out.status.success()
+    {
+        let raw = String::from_utf8_lossy(&index_path_out.stdout)
+            .trim()
+            .to_string();
+        if !raw.is_empty() {
+            let candidate = PathBuf::from(&raw);
+            let real_index = if candidate.is_absolute() {
+                candidate
+            } else {
+                workspace.join(candidate)
+            };
+            if real_index.is_file() {
+                let _ = std::fs::copy(&real_index, tmp_index);
+            }
+        }
+    }
+
+    // Stage all tracked modifications and deletions into the temporary index.
+    let add_u_ok = git_cmd(git, workspace)
+        .env("GIT_INDEX_FILE", tmp_index)
+        .args(["add", "-u"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !add_u_ok {
+        return false;
+    }
+
+    // Enumerate untracked non-ignored files and stage only those within the byte cap.
+    let Ok(untracked_out) = git_cmd(git, workspace)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .output()
+    else {
+        return false;
+    };
+    if !untracked_out.status.success() {
+        return false;
+    }
+    let eligible: Vec<String> = untracked_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .filter_map(|slice| std::str::from_utf8(slice).ok())
+        .filter(|rel| {
+            std::fs::symlink_metadata(workspace.join(rel))
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= max_untracked_bytes)
+        })
+        .map(str::to_string)
+        .collect();
+
+    for chunk in eligible.chunks(100) {
+        let ok = git_cmd(git, workspace)
+            .env("GIT_INDEX_FILE", tmp_index)
+            .args(["add", "--"])
+            .args(chunk)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 /// Captures a hidden Git tree ref for the current working directory without
 /// modifying `HEAD`, the real Git index, or the stash list.
+#[cfg(test)]
 pub(super) fn capture_checkpoint(
     workspace: &Path,
     session_key: &str,
     turn_id: usize,
 ) -> Option<TurnCheckpoint> {
+    capture_checkpoint_with_options(
+        workspace,
+        session_key,
+        turn_id,
+        Path::new("git"),
+        DEFAULT_MAX_UNTRACKED_BYTES,
+    )
+}
+
+/// Captures a hidden Git tree ref using a configurable Git executable and
+/// maximum untracked file size cap.
+pub(super) fn capture_checkpoint_with_options(
+    workspace: &Path,
+    session_key: &str,
+    turn_id: usize,
+    git: &Path,
+    max_untracked_bytes: u64,
+) -> Option<TurnCheckpoint> {
     if crate::remote_path::is_remote(workspace) || !workspace.exists() {
         return None;
     }
-    let check = Command::new("git")
-        .current_dir(workspace)
+    let check = git_cmd(git, workspace)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .ok()?;
@@ -72,20 +177,12 @@ pub(super) fn capture_checkpoint(
         now_ms()
     ));
 
-    let add_ok = Command::new("git")
-        .current_dir(workspace)
-        .env("GIT_INDEX_FILE", &tmp_index)
-        .args(["add", "-A"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !add_ok {
+    if !stage_snapshot_into_temp_index(workspace, git, &tmp_index, max_untracked_bytes) {
         let _ = std::fs::remove_file(&tmp_index);
         return None;
     }
 
-    let write_tree = Command::new("git")
-        .current_dir(workspace)
+    let write_tree = git_cmd(git, workspace)
         .env("GIT_INDEX_FILE", &tmp_index)
         .args(["write-tree"])
         .output()
@@ -102,8 +199,7 @@ pub(super) fn capture_checkpoint(
 
     let slug = sanitize_ref_segment(session_key);
     let ref_name = format!("refs/pi-checkpoints/{slug}/turn-{turn_id}");
-    let updated = Command::new("git")
-        .current_dir(workspace)
+    let updated = git_cmd(git, workspace)
         .args(["update-ref", &ref_name, &tree_sha])
         .status()
         .map(|s| s.success())
@@ -112,19 +208,32 @@ pub(super) fn capture_checkpoint(
 }
 
 /// Computes which working-tree files differ from `tree_sha` using a temp index.
-pub(super) fn preview_restore(workspace: &Path, tree_sha: &str) -> Result<Vec<(String, String)>, String> {
+#[cfg(test)]
+pub(super) fn preview_restore(
+    workspace: &Path,
+    tree_sha: &str,
+) -> Result<Vec<(String, String)>, String> {
+    preview_restore_with_options(
+        workspace,
+        tree_sha,
+        Path::new("git"),
+        DEFAULT_MAX_UNTRACKED_BYTES,
+    )
+}
+
+pub(super) fn preview_restore_with_options(
+    workspace: &Path,
+    tree_sha: &str,
+    git: &Path,
+    max_untracked_bytes: u64,
+) -> Result<Vec<(String, String)>, String> {
     let tmp_index = std::env::temp_dir().join(format!(
         "pi-code-diff-idx-{}-{}.tmp",
         std::process::id(),
         now_ms()
     ));
-    let _ = Command::new("git")
-        .current_dir(workspace)
-        .env("GIT_INDEX_FILE", &tmp_index)
-        .args(["add", "-A"])
-        .status();
-    let out = Command::new("git")
-        .current_dir(workspace)
+    let _ = stage_snapshot_into_temp_index(workspace, git, &tmp_index, max_untracked_bytes);
+    let out = git_cmd(git, workspace)
         .env("GIT_INDEX_FILE", &tmp_index)
         .args(["diff", "--cached", "--name-status", tree_sha])
         .output()
@@ -146,10 +255,25 @@ pub(super) fn preview_restore(workspace: &Path, tree_sha: &str) -> Result<Vec<(S
 }
 
 /// Restores the working tree to match `tree_sha` without changing `HEAD`.
+#[cfg(test)]
 pub(super) fn apply_restore(workspace: &Path, tree_sha: &str) -> Result<usize, String> {
+    apply_restore_with_options(
+        workspace,
+        tree_sha,
+        Path::new("git"),
+        DEFAULT_MAX_UNTRACKED_BYTES,
+    )
+}
+
+pub(super) fn apply_restore_with_options(
+    workspace: &Path,
+    tree_sha: &str,
+    git: &Path,
+    max_untracked_bytes: u64,
+) -> Result<usize, String> {
     // Capture current changes relative to snapshot so files created after the
-    // checkpoint are cleanly removed too.
-    let changes = preview_restore(workspace, tree_sha)?;
+    // checkpoint are cleanly removed too (skipping oversized untracked files).
+    let changes = preview_restore_with_options(workspace, tree_sha, git, max_untracked_bytes)?;
     let restored_count = changes.len();
 
     // Checkout all snapshot files directly into working tree via a temp index
@@ -159,8 +283,7 @@ pub(super) fn apply_restore(workspace: &Path, tree_sha: &str) -> Result<usize, S
         std::process::id(),
         now_ms()
     ));
-    let read_ok = Command::new("git")
-        .current_dir(workspace)
+    let read_ok = git_cmd(git, workspace)
         .env("GIT_INDEX_FILE", &tmp_index)
         .args(["read-tree", tree_sha])
         .status()
@@ -171,8 +294,7 @@ pub(super) fn apply_restore(workspace: &Path, tree_sha: &str) -> Result<usize, S
         return Err("git read-tree failed".to_string());
     }
 
-    let checkout_out = Command::new("git")
-        .current_dir(workspace)
+    let checkout_out = git_cmd(git, workspace)
         .env("GIT_INDEX_FILE", &tmp_index)
         .args(["checkout-index", "-a", "-f"])
         .output()
@@ -203,9 +325,15 @@ pub(super) fn apply_restore(workspace: &Path, tree_sha: &str) -> Result<usize, S
 impl ChatView {
     /// Captures a hidden Git checkpoint for `row_index` asynchronously.
     pub(super) fn capture_turn_checkpoint(&mut self, row_index: usize, cx: &mut Context<Self>) {
-        if !self.git_context.is_repo || crate::remote_path::is_remote(&self.workspace) {
+        let settings = crate::settings::Settings::get(cx);
+        if !settings.checkpoint_enabled
+            || !self.git_context.is_repo
+            || crate::remote_path::is_remote(&self.workspace)
+        {
             return;
         }
+        let git = settings.resolved_git_executable();
+        let max_bytes = settings.checkpoint_max_untracked_bytes();
         let workspace = self.workspace.clone();
         let session_key = self
             .session_file
@@ -213,8 +341,9 @@ impl ChatView {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.handle.clone());
-        let task =
-            cx.background_spawn(async move { capture_checkpoint(&workspace, &session_key, row_index) });
+        let task = cx.background_spawn(async move {
+            capture_checkpoint_with_options(&workspace, &session_key, row_index, &git, max_bytes)
+        });
         cx.spawn(async move |this, cx| {
             if let Some(cp) = task.await {
                 this.update(cx, |this, cx| {
@@ -232,6 +361,9 @@ impl ChatView {
         let Some(cp) = self.turn_checkpoints.get(&row_index).cloned() else {
             return;
         };
+        let settings = crate::settings::Settings::get(cx);
+        let git = settings.resolved_git_executable();
+        let max_bytes = settings.checkpoint_max_untracked_bytes();
         self.checkpoint_restore = Some(CheckpointRestorePreview {
             row_index,
             tree_sha: cp.tree_sha.clone(),
@@ -242,7 +374,9 @@ impl ChatView {
         cx.notify();
         let workspace = self.workspace.clone();
         let tree_sha = cp.tree_sha;
-        let task = cx.background_spawn(async move { preview_restore(&workspace, &tree_sha) });
+        let task = cx.background_spawn(async move {
+            preview_restore_with_options(&workspace, &tree_sha, &git, max_bytes)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -280,8 +414,13 @@ impl ChatView {
         preview.restoring = true;
         let tree_sha = preview.tree_sha.clone();
         let workspace = self.workspace.clone();
+        let settings = crate::settings::Settings::get(cx);
+        let git = settings.resolved_git_executable();
+        let max_bytes = settings.checkpoint_max_untracked_bytes();
         cx.notify();
-        let task = cx.background_spawn(async move { apply_restore(&workspace, &tree_sha) });
+        let task = cx.background_spawn(async move {
+            apply_restore_with_options(&workspace, &tree_sha, &git, max_bytes)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -501,6 +640,63 @@ mod tests {
         assert_eq!(restored, 2);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v2\n");
         assert!(!dir.join("b.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_untracked_files_exceeding_max_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "pi-code-checkpoint-maxbytes-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Test"]);
+        std::fs::write(dir.join("small.txt"), "base\n").unwrap();
+        run(&["add", "small.txt"]);
+        run(&["commit", "-q", "-m", "init"]);
+
+        // Modify tracked file, add small untracked file (100B), and add oversized untracked file (2 MiB).
+        std::fs::write(dir.join("small.txt"), "modified\n").unwrap();
+        std::fs::write(dir.join("keep.txt"), vec![b'k'; 100]).unwrap();
+        std::fs::write(dir.join("big.bin"), vec![0xABu8; 2 * 1024 * 1024]).unwrap();
+
+        let index_before = std::fs::read(dir.join(".git/index")).unwrap();
+        let cp = capture_checkpoint_with_options(
+            &dir,
+            "max-bytes-session",
+            1,
+            Path::new("git"),
+            1024 * 1024,
+        )
+        .expect("capture checkpoint with options");
+
+        let index_after = std::fs::read(dir.join(".git/index")).unwrap();
+        assert_eq!(index_before, index_after, "real git index must not be modified");
+
+        let tree_files = Command::new("git")
+            .current_dir(&dir)
+            .args(["ls-tree", "-r", "--name-only", &cp.tree_sha])
+            .output()
+            .unwrap();
+        assert!(tree_files.status.success());
+        let listing = String::from_utf8_lossy(&tree_files.stdout);
+        let names: Vec<&str> = listing.lines().collect();
+        assert!(names.contains(&"small.txt"), "tracked file missing: {names:?}");
+        assert!(names.contains(&"keep.txt"), "small untracked file missing: {names:?}");
+        assert!(!names.contains(&"big.bin"), "oversized untracked file should be skipped: {names:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
