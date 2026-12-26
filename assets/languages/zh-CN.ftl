@@ -1686,3 +1686,52 @@ settings-sessions-hidden-about = 从侧边栏隐藏的会话仍保存在本地�
 settings-sessions-restore-hidden = 恢复所有隐藏会话
 settings-sessions-hidden-restored = 已恢复全部隐藏会话至侧边栏。
 changes-file-too-large = 文件差异体积超过设置的最大 Diff 展示上限。
+
+
+## 设置中心 P1：通用横幅、特性开关与搜索词条
+
+settings-loading = 正在加载…
+settings-preview = 预览
+settings-scope-global = 全局（Global）
+settings-scope-project = 当前项目
+settings-scope-workspace = 工作区预设（{ $name }）
+settings-untrusted-project-banner = { $path } 包含尚未信任的项目级资源。信任此项目后即可读取和编辑项目级特性、MCP 服务器、技能与插件。
+settings-trust-project-btn = 信任项目
+settings-project-trusted-notice = 已信任该项目并写入 trust.json。
+settings-pi-rs-only-title = { $feature } 仅支持 pi-rs 运行时
+settings-pi-rs-only-desc = 当前所选环境使用的是上游 JS 版 pi，不支持 { $feature }。切换到 pi-rs 环境后即可在此配置。
+
+settings-search-plugins-native = Pi 原生插件
+settings-search-plugins-native-desc = 管理通过 pi plugin 安装的原生 Rust 插件
+settings-search-plugins-packages = Pi JS 扩展包与 npm 画廊
+settings-search-plugins-packages-desc = 安装、更新并搜索 npm pi-package 公开扩展生态
+settings-search-providers-custom = 自定义供应商（models.json）
+settings-search-providers-custom-desc = 配置 OpenAI 兼容、Anthropic、Gemini、Ollama 或 LM Studio 自定义端点
+
+settings-features-section = 一等运行时特性开关
+settings-features-section-about = 按作用域管理 pi-rs 内置能力（内置默认 < 全局 < 项目/工作区预设），修改后重载会话生效。
+settings-features-reset-scope = 重置当前作用域
+settings-feature-inherit = 恢复继承
+settings-feature-default-on = 默认：开
+settings-feature-default-off = 默认：关
+settings-feature-source-global = 全局覆写
+settings-feature-source-project = 项目覆写
+settings-feature-source-workspace = 工作区覆写
+settings-feature-inherited = 继承默认
+settings-feature-inherited-global = 继承全局
+settings-feature-overridden-project = 已被项目覆写
+settings-feature-overridden-workspace = 已被工作区覆写
+settings-feature-skills = 技能系统（Skills）
+settings-feature-skills-desc = 扫描 SKILL.md 技能目录并注册 /skill:<name> 斜杠命令。
+settings-feature-prompt-templates = 提示词模板（Prompt Templates）
+settings-feature-prompt-templates-desc = 从 ~/.pi/agent/prompts 与 .pi/prompts 加载可复用提示词模板。
+settings-feature-session-transfer = 会话迁移（Session Transfer）
+settings-feature-session-transfer-desc = 允许跨工作区导入、导出或分支迁移会话历史。
+settings-feature-memory = 持久化记忆（Memory）
+settings-feature-memory-desc = 按需启用的跨会话项目记忆工具与自动召回。
+settings-feature-subagents = 子智能体（Subagents）
+settings-feature-subagents-desc = 允许 Pi 将并行或隔离的子任务委派给子智能体执行。
+settings-feature-schedule = 定时任务（Schedule）
+settings-feature-schedule-desc = 按需启用的会话内定时/延迟自动化调度能力。
+settings-feature-hashline = Hashline 锚点编辑
+settings-feature-hashline-desc = 使用基于内容哈希的行锚点执行高确定性多行文件编辑。

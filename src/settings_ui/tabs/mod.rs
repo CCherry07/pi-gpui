@@ -2,6 +2,7 @@
 
 pub mod appearance;
 pub mod composer;
+pub mod features;
 pub mod general;
 pub mod git;
 pub mod permissions;
@@ -36,18 +37,7 @@ pub fn render_tab(
         SettingsTab::Git => git::render(this, window, cx),
         SettingsTab::Permissions => permissions::render(this, window, cx),
         SettingsTab::Sessions => sessions::render(this, window, cx),
-        SettingsTab::Features => settings_placeholder_page(
-            tab,
-            "P1",
-            t!("settings-tab-features"),
-            t!("settings-placeholder-features-summary"),
-            vec![
-                t!("settings-placeholder-features-b1"),
-                t!("settings-placeholder-features-b2"),
-                t!("settings-placeholder-features-b3"),
-            ],
-            cx,
-        ),
+        SettingsTab::Features => features::render(this, window, cx),
         SettingsTab::Mcp => settings_placeholder_page(
             tab,
             "P1",

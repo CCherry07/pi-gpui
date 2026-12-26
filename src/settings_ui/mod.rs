@@ -96,6 +96,8 @@ pub struct SettingsWindow {
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
     pub agent_defaults_slot: ConfigLoadSlot<crate::pi_config::defaults::AgentDefaults>,
+    pub features_slot: ConfigLoadSlot<crate::pi_config::features::FeaturesSnapshot>,
+    pub feature_scope: crate::pi_config::features::FeatureScope,
     pub permissions_slot: ConfigLoadSlot<crate::pi_config::permissions::StoredPermissionsConfig>,
     pub session_modes_slot: ConfigLoadSlot<crate::pi_config::modes::AgentModes>,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
@@ -118,6 +120,8 @@ pub struct SettingsWindow {
     _highlight_task: Task<()>,
     _editors_task: Task<()>,
     _defaults_task: Task<()>,
+    _features_task: Task<()>,
+    _trust_task: Task<()>,
     _permissions_task: Task<()>,
     _modes_task: Task<()>,
     _git_probe_task: Task<()>,
@@ -214,8 +218,10 @@ impl SettingsWindow {
             cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
             cx.observe_global::<crate::ui::Theme>(|_, cx| cx.notify()),
             cx.observe(&runtime, |this, _, cx| {
-                if this.active_tab == SettingsTab::Git {
-                    this.scan_workspace_repos(false, cx);
+                match this.active_tab {
+                    SettingsTab::Git => this.scan_workspace_repos(false, cx),
+                    SettingsTab::Features => this.load_features_async(false, cx),
+                    _ => {}
                 }
                 cx.notify();
             }),
@@ -274,6 +280,8 @@ impl SettingsWindow {
             show_rpc_log: false,
             installed_editors: Vec::new(),
             agent_defaults_slot: ConfigLoadSlot::default(),
+            features_slot: ConfigLoadSlot::default(),
+            feature_scope: crate::pi_config::features::FeatureScope::Global,
             permissions_slot: ConfigLoadSlot::default(),
             session_modes_slot: ConfigLoadSlot::default(),
             git_env_cache: None,
@@ -293,6 +301,8 @@ impl SettingsWindow {
             _highlight_task: Task::ready(()),
             _editors_task: editors_task,
             _defaults_task: Task::ready(()),
+            _features_task: Task::ready(()),
+            _trust_task: Task::ready(()),
             _permissions_task: Task::ready(()),
             _modes_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
@@ -308,18 +318,174 @@ impl SettingsWindow {
     }
 
     pub fn refresh_tab_data(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tab_data_inner(false, cx);
+    }
+
+    pub fn refresh_tab_data_forced(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tab_data_inner(true, cx);
+    }
+
+    fn refresh_tab_data_inner(&mut self, force: bool, cx: &mut Context<Self>) {
         match self.active_tab {
-            SettingsTab::Composer => self.load_agent_defaults_async(false, cx),
-            SettingsTab::Permissions => self.load_permissions_async(false, cx),
-            SettingsTab::Sessions => self.load_session_modes_async(false, cx),
+            SettingsTab::Composer => self.load_agent_defaults_async(force, cx),
+            SettingsTab::Features => self.load_features_async(force, cx),
+            SettingsTab::Permissions => self.load_permissions_async(force, cx),
+            SettingsTab::Sessions => self.load_session_modes_async(force, cx),
             SettingsTab::Git => {
-                if self.git_env_cache.is_none() && !self.git_probing {
+                if force || (self.git_env_cache.is_none() && !self.git_probing) {
                     self.probe_git_and_gh(cx);
                 }
-                self.scan_workspace_repos(false, cx);
+                self.scan_workspace_repos(force, cx);
             }
             _ => {}
         }
+    }
+
+    pub fn selected_installation(&self, cx: &App) -> Option<crate::pi::Installation> {
+        let reg = self.runtime.read(cx);
+        match &reg.setup_snapshot(&self.selected_setup)?.installation {
+            crate::app_bridge::SetupInstallSnapshot::Ready(inst) => Some(inst.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn selected_flavor(&self, cx: &App) -> Option<crate::pi::PiFlavor> {
+        self.selected_installation(cx).map(|inst| inst.flavor)
+    }
+
+    pub fn active_local_project(&self, cx: &App) -> Option<PathBuf> {
+        self.runtime
+            .read(cx)
+            .active_workspace
+            .clone()
+            .filter(|path| !crate::remote_path::is_remote(path))
+    }
+
+    pub fn trust_active_project(&mut self, cx: &mut Context<Self>) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let Some(project) = self.active_local_project(cx) else {
+            return;
+        };
+        let bg = cx.background_spawn(async move {
+            crate::trust::set_decision(&project, &agent_dir, Some(true))
+                .map_err(|error| error.to_string())
+        });
+        self._trust_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => {
+                        this.notice = Some((t!("settings-project-trusted-notice"), Color::Success));
+                        this.refresh_tab_data_forced(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn load_features_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let project = self.active_local_project(cx);
+        let cache_key = dir.clone().map(|d| match &project {
+            Some(p) => d.join(format!("__proj__{}", p.display())),
+            None => d,
+        });
+        if !force && self.features_slot.dir == cache_key && self.features_slot.value.is_some() {
+            return;
+        }
+        let token = self.features_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            match dir {
+                Some(agent_dir) => {
+                    crate::pi_config::features::load_effective(&agent_dir, project.as_deref(), None)
+                }
+                None => Err("no local agent directory available".to_string()),
+            }
+        });
+        self._features_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.features_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn set_feature_flag(
+        &mut self,
+        scope: crate::pi_config::features::FeatureScope,
+        key: &'static str,
+        value: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let project = self.active_local_project(cx);
+        let cache_key = Some(match &project {
+            Some(p) => agent_dir.join(format!("__proj__{}", p.display())),
+            None => agent_dir.clone(),
+        });
+        let token = self.features_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::features::set_feature(
+                &agent_dir,
+                project.as_deref(),
+                &scope,
+                key,
+                value,
+            )
+        });
+        self._features_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &res {
+                    Ok(_) => this.needs_reload_banner = true,
+                    Err(err) => this.notice = Some((err.clone(), Color::Warning)),
+                }
+                if this.features_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn reset_feature_scope(
+        &mut self,
+        scope: crate::pi_config::features::FeatureScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let project = self.active_local_project(cx);
+        let cache_key = Some(match &project {
+            Some(p) => agent_dir.join(format!("__proj__{}", p.display())),
+            None => agent_dir.clone(),
+        });
+        let token = self.features_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::features::reset_scope(&agent_dir, project.as_deref(), &scope)
+        });
+        self._features_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &res {
+                    Ok(_) => this.needs_reload_banner = true,
+                    Err(err) => this.notice = Some((err.clone(), Color::Warning)),
+                }
+                if this.features_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
     pub fn commit_font_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
@@ -1223,7 +1389,7 @@ impl SettingsWindow {
         let settings = Settings::get(cx);
         let local_setups = settings.pi_setups.clone();
         let show_setup_switcher = Self::tab_uses_local_pi_config(self.active_tab)
-            || matches!(self.active_tab, SettingsTab::PiSetups);
+            || matches!(self.active_tab, SettingsTab::PiSetups | SettingsTab::Plugins);
 
         let setup_chips = show_setup_switcher.then(|| {
             let mut options: Vec<(SetupKey, String)> =
@@ -1684,11 +1850,21 @@ impl Render for SettingsWindow {
 }
 
 /// Generation-guarded slot for asynchronous background `pi_config` loads/writes.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ConfigLoadSlot<T> {
     pub generation: u64,
     pub dir: Option<PathBuf>,
     pub value: Option<Result<T, String>>,
+}
+
+impl<T> Default for ConfigLoadSlot<T> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            dir: None,
+            value: None,
+        }
+    }
 }
 
 impl<T> ConfigLoadSlot<T> {

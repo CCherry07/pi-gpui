@@ -211,6 +211,86 @@ pub fn settings_remote_fallback_banner(
         .into_any_element()
 }
 
+/// Banner shown on project-scoped tabs when the active project has `.pi/` resources
+/// that have not been trusted yet, offering a one-click Trust action.
+pub fn settings_untrusted_project_banner(
+    id: impl Into<ElementId>,
+    project_display: String,
+    on_trust: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    h_flex()
+        .id(id)
+        .w_full()
+        .px(px(12.))
+        .py(px(8.))
+        .gap(px(10.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(colors.warning.opacity(0.45))
+        .bg(colors.warning_background)
+        .child(
+            Icon::new(IconName::Warning)
+                .size(IconSize::Small)
+                .color(Color::Warning),
+        )
+        .child(
+            div().flex_1().min_w(px(0.)).child(
+                Label::new(t!("settings-untrusted-project-banner", path = project_display))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Default),
+            ),
+        )
+        .child(
+            Button::new("settings-trust-project-now", t!("settings-trust-project-btn"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Tinted(TintColor::Accent))
+                .on_click(move |_, window, cx| on_trust(window, cx)),
+        )
+        .into_any_element()
+}
+
+/// Non-destructive downgrade banner shown when the selected setup runs `UpstreamJs`
+/// rather than `pi-rs` for `pi-rs`-only features (`Features`, `MCP`, `Pi Native Plugins`).
+pub fn settings_pi_rs_only_banner(
+    id: impl Into<ElementId>,
+    feature_name: String,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    v_flex()
+        .id(id)
+        .w_full()
+        .p(px(16.))
+        .gap(px(8.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(colors.warning.opacity(0.45))
+        .bg(colors.warning_background)
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    Label::new(t!("settings-pi-rs-only-title", feature = feature_name.clone()))
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::SEMIBOLD),
+                ),
+        )
+        .child(
+            Label::new(t!("settings-pi-rs-only-desc", feature = feature_name))
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
+        .into_any_element()
+}
+
 /// Honest placeholder card for P1 / P2 roadmap tabs.
 pub fn settings_placeholder_page(
     tab: SettingsTab,

@@ -1826,3 +1826,52 @@ settings-sessions-hidden-about = Sessions hidden from the sidebar stay on disk a
 settings-sessions-restore-hidden = Restore Hidden Sessions
 settings-sessions-hidden-restored = All hidden sessions have been restored to the sidebar.
 changes-file-too-large = File diff exceeds the configured max diff size limit.
+
+
+## Settings Center P1: Shared Banners, Features, Search Entries
+
+settings-loading = Loading…
+settings-preview = Preview
+settings-scope-global = Global
+settings-scope-project = This Project
+settings-scope-workspace = Workspace ({ $name })
+settings-untrusted-project-banner = { $path } has untrusted project resources. Trust this project to read or edit project-scoped settings, MCP servers, skills, or plugins.
+settings-trust-project-btn = Trust Project
+settings-project-trusted-notice = Project trusted and saved to trust.json.
+settings-pi-rs-only-title = { $feature } requires the pi-rs runtime
+settings-pi-rs-only-desc = The selected setup uses upstream JS pi, which does not support { $feature }. Switch to a pi-rs setup to configure this section.
+
+settings-search-plugins-native = Pi Native Plugins
+settings-search-plugins-native-desc = Manage compiled Rust plugins installed via pi plugin
+settings-search-plugins-packages = Pi JS Packages & npm Gallery
+settings-search-plugins-packages-desc = Install, update, and browse npm pi-package extensions
+settings-search-providers-custom = Custom Providers (models.json)
+settings-search-providers-custom-desc = Add OpenAI-compatible, Anthropic, Gemini, Ollama, or LM Studio endpoints
+
+settings-features-section = First-Party Runtime Features
+settings-features-section-about = Toggle built-in pi-rs capabilities per scope (Built-in < Global < Project/Workspace). Changes apply after reloading sessions.
+settings-features-reset-scope = Reset Scope
+settings-feature-inherit = Reset / Inherit
+settings-feature-default-on = Default: On
+settings-feature-default-off = Default: Off
+settings-feature-source-global = Global
+settings-feature-source-project = Project override
+settings-feature-source-workspace = Workspace override
+settings-feature-inherited = Inherited
+settings-feature-inherited-global = Inherited (Global)
+settings-feature-overridden-project = Overridden by project
+settings-feature-overridden-workspace = Overridden by workspace
+settings-feature-skills = Skills
+settings-feature-skills-desc = Load SKILL.md directories and expose /skill:<name> commands.
+settings-feature-prompt-templates = Prompt Templates
+settings-feature-prompt-templates-desc = Load reusable prompt templates from ~/.pi/agent/prompts and .pi/prompts.
+settings-feature-session-transfer = Session Transfer
+settings-feature-session-transfer-desc = Allow exporting, importing, and branching session history across workspaces.
+settings-feature-memory = Persistent Memory
+settings-feature-memory-desc = Opt-in cross-session project memory tools and automatic recall.
+settings-feature-subagents = Subagents
+settings-feature-subagents-desc = Allow Pi to delegate parallel or isolated subtasks to child agents.
+settings-feature-schedule = Scheduled Tasks
+settings-feature-schedule-desc = Opt-in cron and delayed task automation inside Pi sessions.
+settings-feature-hashline = Hashline Edits
+settings-feature-hashline-desc = Use content-hashed line anchors for deterministic multi-line file edits.

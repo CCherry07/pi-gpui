@@ -235,6 +235,10 @@ fn s_skills_t() -> String { t!("settings-search-skills") }
 fn s_skills_d() -> String { t!("settings-search-skills-desc") }
 fn s_plugins_t() -> String { t!("settings-search-plugins") }
 fn s_plugins_d() -> String { t!("settings-search-plugins-desc") }
+fn s_plugins_native_t() -> String { t!("settings-search-plugins-native") }
+fn s_plugins_native_d() -> String { t!("settings-search-plugins-native-desc") }
+fn s_plugins_packages_t() -> String { t!("settings-search-plugins-packages") }
+fn s_plugins_packages_d() -> String { t!("settings-search-plugins-packages-desc") }
 fn s_setups_t() -> String { t!("settings-search-setups") }
 fn s_setups_d() -> String { t!("settings-search-setups-desc") }
 fn s_ssh_t() -> String { t!("settings-search-ssh") }
@@ -245,6 +249,8 @@ fn s_rpc_t() -> String { t!("settings-search-rpc") }
 fn s_rpc_d() -> String { t!("settings-search-rpc-desc") }
 fn s_providers_t() -> String { t!("settings-search-providers") }
 fn s_providers_d() -> String { t!("settings-search-providers-desc") }
+fn s_providers_custom_t() -> String { t!("settings-search-providers-custom") }
+fn s_providers_custom_d() -> String { t!("settings-search-providers-custom-desc") }
 fn s_usage_t() -> String { t!("settings-search-usage") }
 fn s_usage_d() -> String { t!("settings-search-usage-desc") }
 fn s_projects_t() -> String { t!("settings-search-projects") }
@@ -354,31 +360,48 @@ const SEARCH_ENTRIES: &[SettingSearchEntry] = &[
     },
     SettingSearchEntry {
         tab: SettingsTab::Features,
-        section_key: "features-placeholder",
+        section_key: "features-flags",
         title: s_features_t,
         description: s_features_d,
-        keywords: &["features", "hashline", "memory", "subagents", "schedule", "特性开关"],
+        keywords: &[
+            "features", "hashline", "memory", "subagents", "schedule", "promptTemplates",
+            "sessionTransfer", "workspace", "特性开关", "运行时特性",
+        ],
     },
     SettingSearchEntry {
         tab: SettingsTab::Mcp,
-        section_key: "mcp-placeholder",
+        section_key: "mcp-servers",
         title: s_mcp_t,
         description: s_mcp_d,
-        keywords: &["mcp", "stdio", "http", "oauth", "server", "tools", "工具服务器"],
+        keywords: &["mcp", "stdio", "http", "oauth", "server", "tools", "mcp.json", "工具服务器"],
     },
     SettingSearchEntry {
         tab: SettingsTab::Skills,
-        section_key: "skills-placeholder",
+        section_key: "skills-catalog",
         title: s_skills_t,
         description: s_skills_d,
-        keywords: &["skills", "skill", "enableSkillCommands", "技能", "斜杠命令"],
+        keywords: &["skills", "skill", "SKILL.md", "enableSkillCommands", "技能", "斜杠命令"],
     },
     SettingSearchEntry {
         tab: SettingsTab::Plugins,
         section_key: "plugins-app",
         title: s_plugins_t,
         description: s_plugins_d,
-        keywords: &["plugin", "package", "npm", "extension", "插件", "扩展包"],
+        keywords: &["plugin", "app plugin", "extension", "应用插件", "插件"],
+    },
+    SettingSearchEntry {
+        tab: SettingsTab::Plugins,
+        section_key: "plugins-native",
+        title: s_plugins_native_t,
+        description: s_plugins_native_d,
+        keywords: &["pi plugin", "native", "rust", "github:", "registry:", "原生插件"],
+    },
+    SettingSearchEntry {
+        tab: SettingsTab::Plugins,
+        section_key: "plugins-packages",
+        title: s_plugins_packages_t,
+        description: s_plugins_packages_d,
+        keywords: &["packages", "npm", "pi-package", "gallery", "js", "扩展包", "画廊"],
     },
     SettingSearchEntry {
         tab: SettingsTab::PiSetups,
@@ -414,6 +437,16 @@ const SEARCH_ENTRIES: &[SettingSearchEntry] = &[
         title: s_providers_t,
         description: s_providers_d,
         keywords: &["provider", "auth", "login", "logout", "api key", "oauth", "模型供应商", "登录", "认证"],
+    },
+    SettingSearchEntry {
+        tab: SettingsTab::Providers,
+        section_key: "providers-custom",
+        title: s_providers_custom_t,
+        description: s_providers_custom_d,
+        keywords: &[
+            "custom", "models.json", "ollama", "lm studio", "deepseek", "openrouter",
+            "openai", "anthropic", "gemini", "xai", "groq", "mistral", "自定义供应商", "本地模型",
+        ],
     },
     SettingSearchEntry {
         tab: SettingsTab::UsageBudget,
@@ -577,5 +610,42 @@ mod tests {
             );
         }
         assert!(search_settings("   ").is_empty());
+    }
+
+    #[test]
+    fn p1_tabs_have_no_placeholder_section_keys_and_match_custom_providers_and_packages() {
+        let p1_tabs = [
+            SettingsTab::Features,
+            SettingsTab::Mcp,
+            SettingsTab::Skills,
+            SettingsTab::Plugins,
+            SettingsTab::Providers,
+        ];
+        for entry in search_catalog() {
+            if p1_tabs.contains(&entry.tab) {
+                assert!(
+                    !entry.section_key.ends_with("-placeholder"),
+                    "P1 tab {:?} still uses placeholder section key {}",
+                    entry.tab,
+                    entry.section_key
+                );
+            }
+        }
+        for (query, expected_tab, expected_section) in [
+            ("ollama", SettingsTab::Providers, "providers-custom"),
+            ("models.json", SettingsTab::Providers, "providers-custom"),
+            ("pi-package", SettingsTab::Plugins, "plugins-packages"),
+            ("hashline", SettingsTab::Features, "features-flags"),
+        ] {
+            let hits = search_settings(query);
+            assert!(
+                hits.iter()
+                    .any(|e| e.tab == expected_tab && e.section_key == expected_section),
+                "expected query {query:?} to hit ({expected_tab:?}, {expected_section}), got {:?}",
+                hits.iter()
+                    .map(|e| (e.tab, e.section_key))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }
