@@ -12,6 +12,7 @@ pub mod lock;
 pub mod mcp;
 pub mod modes;
 pub mod permissions;
+pub mod plugins;
 pub mod skills;
 
 use std::path::{Path, PathBuf};
