@@ -3,18 +3,20 @@
 pub mod appearance;
 pub mod composer;
 pub mod general;
+pub mod git;
+pub mod permissions;
 pub mod pi_setups;
 pub mod plugins;
 pub mod providers;
 pub mod remote_setups_section;
+pub mod sessions;
 pub mod shortcuts;
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Window};
 
 use super::SettingsWindow;
-use super::components::{SettingsLayoutTier, settings_placeholder_page, settings_section};
+use super::components::{SettingsLayoutTier, settings_placeholder_page};
 use crate::app_bridge::SettingsTab;
-use crate::ui::prelude::*;
 
 pub fn render_tab(
     this: &mut SettingsWindow,
@@ -31,6 +33,9 @@ pub fn render_tab(
         SettingsTab::Plugins => plugins::render(this, window, cx),
         SettingsTab::PiSetups => pi_setups::render(this, window, cx),
         SettingsTab::Providers => providers::render(this, window, cx),
+        SettingsTab::Git => git::render(this, window, cx),
+        SettingsTab::Permissions => permissions::render(this, window, cx),
+        SettingsTab::Sessions => sessions::render(this, window, cx),
         SettingsTab::Features => settings_placeholder_page(
             tab,
             "P1",
@@ -89,29 +94,5 @@ pub fn render_tab(
             ],
             cx,
         ),
-        other => {
-            let meta = super::nav::tab_meta(other);
-            let highlighted = this.highlight_section.is_some();
-            v_flex()
-                .w_full()
-                .gap(px(12.))
-                .child(settings_section(
-                    "settings-tab-stub",
-                    (meta.title)(),
-                    Some((meta.subtitle)()),
-                    highlighted,
-                    vec![
-                        div()
-                            .child(
-                                Label::new((meta.subtitle)())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .into_any_element(),
-                    ],
-                    cx,
-                ))
-                .into_any_element()
-        }
     }
 }

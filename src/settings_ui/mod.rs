@@ -64,6 +64,14 @@ pub struct RemoteSetupInputs {
     pub executable: Entity<TextInput>,
 }
 
+pub struct GitIdentityEditor {
+    pub repo_path: PathBuf,
+    pub label: String,
+    pub current: crate::pi_config::git_env::GitRepoIdentity,
+    pub name_input: Entity<TextInput>,
+    pub email_input: Entity<TextInput>,
+}
+
 pub struct SettingsWindow {
     pub active_tab: SettingsTab,
     pub selected_setup: SetupKey,
@@ -72,6 +80,9 @@ pub struct SettingsWindow {
     pub code_font_input: Entity<TextInput>,
     pub custom_editor_input: Entity<TextInput>,
     pub shortcuts_filter_input: Entity<TextInput>,
+    pub git_executable_input: Entity<TextInput>,
+    pub permission_rule_input: Entity<TextInput>,
+    pub permission_rule_bucket: crate::pi_config::permissions::PermissionRuleBucket,
     pub new_setup_name: Entity<TextInput>,
     pub new_setup_exec: Entity<TextInput>,
     pub new_setup_agent_dir: Entity<TextInput>,
@@ -85,6 +96,21 @@ pub struct SettingsWindow {
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
     pub agent_defaults_cache: Option<(Option<PathBuf>, Result<crate::pi_config::defaults::AgentDefaults, String>)>,
+    pub permissions_cache: Option<(
+        Option<PathBuf>,
+        Result<crate::pi_config::permissions::StoredPermissionsConfig, String>,
+    )>,
+    pub session_modes_cache:
+        Option<(Option<PathBuf>, Result<crate::pi_config::modes::AgentModes, String>)>,
+    pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
+    pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
+    pub git_probing: bool,
+    pub discovered_repos_ws: Option<PathBuf>,
+    pub discovered_repos: Vec<(
+        crate::pi_config::git_env::DiscoveredRepo,
+        Option<crate::pi_config::git_env::GitRepoIdentity>,
+    )>,
+    pub editing_git_identity: Option<GitIdentityEditor>,
     pub needs_reload_banner: bool,
     pub highlight_section: Option<SharedString>,
     pub preview_modal: Option<FilePreviewModal>,
@@ -95,6 +121,9 @@ pub struct SettingsWindow {
     focus_handle: FocusHandle,
     _highlight_task: Task<()>,
     _editors_task: Task<()>,
+    _git_probe_task: Task<()>,
+    _git_repos_task: Task<()>,
+    _git_identity_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -127,6 +156,16 @@ impl SettingsWindow {
         });
         let shortcuts_filter_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-shortcuts-filter-placeholder"), cx)
+        });
+        let git_executable_input = cx.new(|cx| {
+            let mut input = TextInput::single_line("git", cx);
+            if !settings_snapshot.git_executable.trim().is_empty() {
+                input.set_text(settings_snapshot.git_executable.clone(), cx);
+            }
+            input
+        });
+        let permission_rule_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-perm-rule-placeholder"), cx)
         });
         let new_setup_name =
             cx.new(|cx| TextInput::single_line(t!("settings-setup-name-placeholder"), cx));
@@ -203,6 +242,9 @@ impl SettingsWindow {
             code_font_input,
             custom_editor_input,
             shortcuts_filter_input,
+            git_executable_input,
+            permission_rule_input,
+            permission_rule_bucket: crate::pi_config::permissions::PermissionRuleBucket::Deny,
             new_setup_name,
             new_setup_exec,
             new_setup_agent_dir,
@@ -216,6 +258,14 @@ impl SettingsWindow {
             show_rpc_log: false,
             installed_editors: Vec::new(),
             agent_defaults_cache: None,
+            permissions_cache: None,
+            session_modes_cache: None,
+            git_env_cache: None,
+            gh_env_cache: None,
+            git_probing: false,
+            discovered_repos_ws: None,
+            discovered_repos: Vec::new(),
+            editing_git_identity: None,
             needs_reload_banner: false,
             highlight_section: None,
             preview_modal: None,
@@ -226,6 +276,9 @@ impl SettingsWindow {
             focus_handle,
             _highlight_task: Task::ready(()),
             _editors_task: editors_task,
+            _git_probe_task: Task::ready(()),
+            _git_repos_task: Task::ready(()),
+            _git_identity_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         if let Some(key) = focus_key {
@@ -409,6 +462,294 @@ impl SettingsWindow {
         self.agent_defaults_cache
             .as_ref()
             .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+    }
+
+    pub fn ensure_permissions_loaded(&mut self, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let already = self
+            .permissions_cache
+            .as_ref()
+            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
+        if already {
+            return;
+        }
+        let loaded = match &dir {
+            Some(path) => crate::pi_config::permissions::load(path),
+            None => Ok(crate::pi_config::permissions::StoredPermissionsConfig::default()),
+        };
+        self.permissions_cache = Some((dir, loaded));
+    }
+
+    pub fn apply_permissions_result(
+        &mut self,
+        result: Result<crate::pi_config::permissions::StoredPermissionsConfig, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.selected_agent_dir(cx);
+        match &result {
+            Ok(_) => self.needs_reload_banner = true,
+            Err(err) => self.notice = Some((err.clone(), Color::Warning)),
+        }
+        self.permissions_cache = Some((dir, result));
+        cx.notify();
+    }
+
+    pub fn permissions_ok(
+        &self,
+    ) -> Option<&crate::pi_config::permissions::StoredPermissionsConfig> {
+        self.permissions_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().ok())
+    }
+
+    pub fn permissions_err(&self) -> Option<&str> {
+        self.permissions_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+    }
+
+    pub fn submit_permission_rule(&mut self, cx: &mut Context<Self>) {
+        let raw = self.permission_rule_input.read(cx).text().to_string();
+        match tabs::permissions::normalize_rule_input(&raw) {
+            Ok(rule) => {
+                let bucket = self.permission_rule_bucket;
+                self.mutate_permission_rule(true, bucket, &rule, cx);
+                self.permission_rule_input.update(cx, |i, cx| i.clear(cx));
+            }
+            Err(err) => {
+                self.notice = Some((err, Color::Warning));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn mutate_permission_rule(
+        &mut self,
+        add: bool,
+        bucket: crate::pi_config::permissions::PermissionRuleBucket,
+        rule: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut live_sent = false;
+        if let Some(chat) = self
+            .runtime
+            .read(cx)
+            .active_chat
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            let can_rpc = {
+                let view = chat.read(cx);
+                view.is_ready() && view.supports_permissions()
+            };
+            if can_rpc {
+                let res = chat.update(cx, |c, cx| c.apply_permission_rule(add, bucket, rule, cx));
+                if let Err(err) = res {
+                    self.notice = Some((err, Color::Warning));
+                } else {
+                    live_sent = true;
+                }
+            }
+        }
+        if let Some(dir) = self.selected_agent_dir(cx) {
+            let res = if add {
+                crate::pi_config::permissions::add_rule(&dir, bucket, rule)
+            } else {
+                crate::pi_config::permissions::remove_rule(&dir, bucket, rule)
+            };
+            if res.is_ok() && !live_sent {
+                self.needs_reload_banner = true;
+            }
+            if let Err(err) = &res {
+                self.notice = Some((err.clone(), Color::Warning));
+            }
+            self.permissions_cache = Some((Some(dir), res));
+        }
+        cx.notify();
+    }
+
+    pub fn ensure_session_modes_loaded(&mut self, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let already = self
+            .session_modes_cache
+            .as_ref()
+            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
+        if already {
+            return;
+        }
+        let loaded = match &dir {
+            Some(path) => crate::pi_config::modes::load(path),
+            None => Ok(crate::pi_config::modes::AgentModes::default()),
+        };
+        self.session_modes_cache = Some((dir, loaded));
+    }
+
+    pub fn session_modes_ok(&self) -> Option<&crate::pi_config::modes::AgentModes> {
+        self.session_modes_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().ok())
+    }
+
+    pub fn session_modes_err(&self) -> Option<&str> {
+        self.session_modes_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+    }
+
+    pub fn save_session_modes(
+        &mut self,
+        next: crate::pi_config::modes::AgentModes,
+        cx: &mut Context<Self>,
+    ) {
+        let mut live_sent = false;
+        if let Some(chat) = self
+            .runtime
+            .read(cx)
+            .active_chat
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            && chat.read(cx).is_ready()
+        {
+            match chat.update(cx, |c, cx| c.apply_session_mode(&next, cx)) {
+                Ok(()) => live_sent = true,
+                Err(err) => self.notice = Some((err, Color::Warning)),
+            }
+        }
+        if let Some(dir) = self.selected_agent_dir(cx) {
+            let res = crate::pi_config::modes::save(&dir, &next);
+            if res.is_ok() && !live_sent {
+                self.needs_reload_banner = true;
+            }
+            if let Err(err) = &res {
+                self.notice = Some((err.clone(), Color::Warning));
+            }
+            self.session_modes_cache = Some((Some(dir), res));
+        }
+        cx.notify();
+    }
+
+    pub fn commit_git_executable(&mut self, cx: &mut Context<Self>) {
+        let value = self.git_executable_input.read(cx).text().trim().to_string();
+        if value != Settings::get(cx).git_executable {
+            crate::settings::set(cx, "git_executable", serde_json::json!(value));
+        }
+    }
+
+    pub fn probe_git_and_gh(&mut self, cx: &mut Context<Self>) {
+        self.git_probing = true;
+        let git_exec = Settings::get(cx).resolved_git_executable();
+        let probe = cx.background_spawn(async move {
+            let git = crate::pi_config::git_env::probe_git(&git_exec);
+            let gh = crate::pi_config::git_env::probe_gh();
+            (git, gh)
+        });
+        self._git_probe_task = cx.spawn(async move |this, cx| {
+            let (git, gh) = probe.await;
+            let _ = this.update(cx, |this, cx| {
+                this.git_env_cache = Some(git);
+                this.gh_env_cache = Some(gh);
+                this.git_probing = false;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn scan_workspace_repos(&mut self, force: bool, cx: &mut Context<Self>) {
+        let ws = self
+            .runtime
+            .read(cx)
+            .active_workspace
+            .clone()
+            .filter(|path| !crate::remote_path::is_remote(path));
+        if !force && ws == self.discovered_repos_ws {
+            return;
+        }
+        self.discovered_repos_ws = ws.clone();
+        let Some(ws_path) = ws else {
+            self.discovered_repos.clear();
+            return;
+        };
+        let git_exec = Settings::get(cx).resolved_git_executable();
+        let scan = cx.background_spawn(async move {
+            tabs::git::scan_repos_blocking(&git_exec, &ws_path)
+        });
+        self._git_repos_task = cx.spawn(async move |this, cx| {
+            let found = scan.await;
+            let _ = this.update(cx, |this, cx| {
+                this.discovered_repos = found;
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn open_git_identity_editor(
+        &mut self,
+        repo_path: PathBuf,
+        label: String,
+        current: crate::pi_config::git_env::GitRepoIdentity,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name_input = cx.new(|cx| {
+            let mut input = TextInput::single_line(t!("settings-git-name-placeholder"), cx);
+            if let Some(local) = &current.local_name {
+                input.set_text(local.clone(), cx);
+            }
+            input
+        });
+        let email_input = cx.new(|cx| {
+            let mut input = TextInput::single_line(t!("settings-git-email-placeholder"), cx);
+            if let Some(local) = &current.local_email {
+                input.set_text(local.clone(), cx);
+            }
+            input
+        });
+        let focus = name_input.read(cx).focus_handle(cx);
+        self.editing_git_identity = Some(GitIdentityEditor {
+            repo_path,
+            label,
+            current,
+            name_input,
+            email_input,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn save_git_identity(&mut self, clear: bool, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editing_git_identity else {
+            return;
+        };
+        let repo_path = editor.repo_path.clone();
+        let (name, email) = if clear {
+            (String::new(), String::new())
+        } else {
+            (
+                editor.name_input.read(cx).text().trim().to_string(),
+                editor.email_input.read(cx).text().trim().to_string(),
+            )
+        };
+        let git_exec = Settings::get(cx).resolved_git_executable();
+        let task = cx.background_spawn(async move {
+            crate::pi_config::git_env::set_local_identity(&git_exec, &repo_path, &name, &email)
+        });
+        self._git_identity_task = cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.editing_git_identity = None;
+                        this.notice = Some((t!("settings-git-identity-saved"), Color::Success));
+                        this.scan_workspace_repos(true, cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
     }
 
     pub fn ensure_local_setup_fields(

@@ -254,6 +254,7 @@ pub struct RuntimeRegistry {
     pub active_workspace: Option<PathBuf>,
     pub active_chat: Option<WeakEntity<ChatView>>,
     pub workspaces: Vec<PathBuf>,
+    pub hidden_sessions_count: usize,
     pub setups: Vec<SetupRuntimeSnapshot>,
     pub plugins: Option<WeakEntity<PluginRegistry>>,
     pub pending_login_setup: Option<SetupKey>,
@@ -284,6 +285,7 @@ pub enum HubCommand {
         line: Option<u32>,
     },
     ReconnectMachine(String),
+    RestoreHiddenSessions,
     FocusMainWindow,
 }
 

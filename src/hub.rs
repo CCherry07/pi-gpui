@@ -1286,6 +1286,7 @@ impl HubView {
         let active_workspace = self.active_workspace_dir(cx);
         let active_chat = self.active_chat.as_ref().map(|chat| chat.downgrade());
         let workspaces: Vec<PathBuf> = self.workspaces.iter().map(|w| w.path.clone()).collect();
+        let hidden_sessions_count = self.hidden_sessions.len();
         let plugins = Some(self.plugins.downgrade());
         let settings = Settings::get(cx).clone();
         let mut ordered_keys: Vec<(SetupKey, bool, Option<String>)> = vec![(None, false, None)];
@@ -1330,6 +1331,7 @@ impl HubView {
             reg.active_workspace = active_workspace;
             reg.active_chat = active_chat;
             reg.workspaces = workspaces;
+            reg.hidden_sessions_count = hidden_sessions_count;
             reg.setups = setups;
             reg.plugins = plugins;
             cx.notify();
@@ -1367,6 +1369,14 @@ impl HubView {
             }
             HubCommand::ReconnectMachine(host) => {
                 crate::machine::get(&host).retry();
+            }
+            HubCommand::RestoreHiddenSessions => {
+                if !self.hidden_sessions.is_empty() {
+                    self.hidden_sessions.clear();
+                    self.save(cx);
+                    self.sync_runtime_registry(cx);
+                    cx.notify();
+                }
             }
             HubCommand::FocusMainWindow => {
                 window.activate_window();
@@ -3531,6 +3541,7 @@ impl HubView {
             self.hidden_sessions.insert(file);
         }
         self.save(cx);
+        self.sync_runtime_registry(cx);
         cx.notify();
     }
 

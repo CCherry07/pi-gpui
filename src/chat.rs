@@ -2132,6 +2132,7 @@ impl ChatView {
                 "bucket": bucket.key(),
                 "action": bucket.key(),
                 "rule": rule,
+                "persist": true,
             }))
             .map(drop);
         if result.is_ok() {
