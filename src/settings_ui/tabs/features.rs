@@ -18,6 +18,41 @@ pub fn is_pi_rs_only_blocked(flavor: Option<PiFlavor>) -> bool {
     matches!(flavor, Some(PiFlavor::UpstreamJs))
 }
 
+pub fn features_cache_key(
+    agent_dir: &std::path::Path,
+    project: Option<&std::path::Path>,
+    workspace_preset: Option<&str>,
+) -> std::path::PathBuf {
+    let proj_part = project
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let ws_part = workspace_preset.unwrap_or_default();
+    agent_dir.join(format!("__feat__{proj_part}__ws__{ws_part}"))
+}
+
+pub fn resolve_active_workspace_preset(
+    chat_workspace: &std::path::Path,
+    active_project: Option<&std::path::Path>,
+    selected_setup: &crate::setups::SetupKey,
+    settings: &crate::settings::Settings,
+    chat_preset: Option<&str>,
+) -> Option<String> {
+    if active_project != Some(chat_workspace) {
+        return None;
+    }
+    if !crate::settings_ui::tabs::permissions::live_chat_matches_selected_setup(
+        chat_workspace,
+        selected_setup,
+        settings,
+    ) {
+        return None;
+    }
+    chat_preset
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn feature_copy(key: &str) -> (String, String, IconName) {
     match key {
         "skills" => (
@@ -388,5 +423,42 @@ mod tests {
         assert!(is_pi_rs_only_blocked(Some(PiFlavor::UpstreamJs)));
         assert!(!is_pi_rs_only_blocked(Some(PiFlavor::PiRs)));
         assert!(!is_pi_rs_only_blocked(None));
+    }
+
+    #[test]
+    fn active_workspace_preset_resolves_for_matching_setup_and_busts_cache_key() {
+        let settings = crate::settings::Settings::default();
+        let proj = std::path::PathBuf::from("/tmp/my-repo");
+        let agent = std::path::PathBuf::from("/tmp/agent");
+
+        assert_eq!(
+            resolve_active_workspace_preset(&proj, Some(&proj), &None, &settings, Some("fast"))
+                .as_deref(),
+            Some("fast")
+        );
+        assert_eq!(
+            resolve_active_workspace_preset(
+                std::path::Path::new("/tmp/other-repo"),
+                Some(&proj),
+                &None,
+                &settings,
+                Some("fast")
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_active_workspace_preset(
+                &proj,
+                Some(&proj),
+                &Some("other-setup".into()),
+                &settings,
+                Some("fast")
+            ),
+            None
+        );
+        assert_ne!(
+            features_cache_key(&agent, Some(&proj), None),
+            features_cache_key(&agent, Some(&proj), Some("fast"))
+        );
     }
 }

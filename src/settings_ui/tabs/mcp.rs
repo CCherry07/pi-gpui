@@ -184,6 +184,12 @@ impl McpEditorState {
     }
 }
 
+/// OAuth sign-in / sign-out always targets the server's defining transport scope
+/// (`pi-plugin-mcp` rejects `--local` for global servers with project policy overrides).
+pub fn oauth_action_scope(entry: &McpServerEntry) -> McpScope {
+    entry.defining_scope
+}
+
 pub fn parse_env_lines(raw: &str) -> Result<BTreeMap<String, String>, String> {
     let mut map = BTreeMap::new();
     for (idx, line) in raw.lines().enumerate() {
@@ -482,6 +488,7 @@ pub fn render(
             } else {
                 server.defining_scope
             };
+            let oauth_scope = oauth_action_scope(server);
             let is_expanded = this.mcp_expanded_tools.contains(&name);
             let is_confirm_del = this
                 .mcp_confirm_delete
@@ -634,7 +641,7 @@ pub fn render(
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.start_mcp_oauth_login(
-                                        target_policy_scope,
+                                        oauth_scope,
                                         name_oauth_in.clone(),
                                         cx,
                                     );
@@ -649,7 +656,7 @@ pub fn render(
                                 .style(ButtonStyle::Subtle)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.run_mcp_oauth_logout(
-                                        target_policy_scope,
+                                        oauth_scope,
                                         name_oauth_out.clone(),
                                         cx,
                                     );
@@ -1024,5 +1031,38 @@ mod tests {
         assert_eq!(headers.get("X-Org").map(String::as_str), Some("pi-rs"));
         assert_eq!(headers.get("X-Extra").map(String::as_str), Some("a:b:c"));
         assert!(parse_header_lines(": no-key").is_err());
+    }
+
+    #[test]
+    fn oauth_action_scope_uses_defining_scope_even_with_project_override() {
+        let global_with_override = McpServerEntry {
+            name: "linear".into(),
+            scope: McpScope::Project,
+            defining_scope: McpScope::Global,
+            has_project_override: true,
+            source_path: std::path::PathBuf::from("/proj/.pi/mcp.json"),
+            enabled: true,
+            exposure: McpExposure::Direct,
+            description: None,
+            transport: McpTransportKind::Http {
+                url: "https://mcp.linear.app".into(),
+                bearer_token_env_var: None,
+                headers: BTreeMap::new(),
+            },
+            supports_oauth: true,
+            live_state: McpLiveState::NeedsAuth,
+            tools: Vec::new(),
+            resources: false,
+            auth_provider: None,
+            error: None,
+        };
+        assert_eq!(oauth_action_scope(&global_with_override), McpScope::Global);
+
+        let project_defined = McpServerEntry {
+            defining_scope: McpScope::Project,
+            has_project_override: false,
+            ..global_with_override
+        };
+        assert_eq!(oauth_action_scope(&project_defined), McpScope::Project);
     }
 }

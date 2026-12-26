@@ -244,11 +244,28 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let guard = TempFileGuard::new(tmp_path.clone());
 
     {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        #[cfg(unix)]
+        let target_mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::metadata(path)
+                .map(|meta| meta.permissions().mode() & 0o777)
+                .unwrap_or(0o600)
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(target_mode);
+        }
+        let mut file = options
             .open(&tmp_path)
             .map_err(|error| format!("create temp file {}: {error}", tmp_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = file.set_permissions(fs::Permissions::from_mode(target_mode));
+        }
         file.write_all(bytes)
             .map_err(|error| format!("write temp file {}: {error}", tmp_path.display()))?;
         file.sync_all()
@@ -405,6 +422,37 @@ mod tests {
         .unwrap();
         assert_eq!(updated.as_array().unwrap().len(), 2);
         assert_eq!(read_json_value(&workspaces_path).unwrap(), Some(updated));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_enforces_0600_for_new_files_and_preserves_existing_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = temp_dir("unix-mode-600");
+        let models_path = dir.join("models.json");
+        patch_json_file(&models_path, |map| {
+            map.insert("providers".into(), json!({}));
+            Ok(())
+        })
+        .unwrap();
+        let mode_new = fs::metadata(&models_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode_new, 0o600,
+            "new secret-bearing config files must default to 0o600, got {:o}",
+            mode_new
+        );
+
+        // Rewriting an existing 0o600 file must preserve 0o600 and never widen to 0o644
+        patch_json_file(&models_path, |map| {
+            map.insert("updated".into(), json!(true));
+            Ok(())
+        })
+        .unwrap();
+        let mode_after = fs::metadata(&models_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_after, 0o600);
 
         let _ = fs::remove_dir_all(&dir);
     }

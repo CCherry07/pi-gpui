@@ -114,6 +114,7 @@ pub struct SettingsWindow {
     pub features_slot: ConfigLoadSlot<crate::pi_config::features::FeaturesSnapshot>,
     pub feature_scope: crate::pi_config::features::FeatureScope,
     pub mcp_slot: ConfigLoadSlot<crate::pi_config::mcp::McpSnapshot>,
+    pub mcp_mutations: MutationTracker,
     pub mcp_live_probing: bool,
     pub mcp_scope_filter: tabs::mcp::McpScopeFilter,
     pub mcp_expanded_tools: HashSet<String>,
@@ -121,6 +122,7 @@ pub struct SettingsWindow {
     pub mcp_editor: Option<tabs::mcp::McpEditorState>,
     pub mcp_oauth_in_flight: Option<(String, crate::pi::CancelHandle)>,
     pub skills_slot: ConfigLoadSlot<crate::pi_config::skills::SkillsSnapshot>,
+    pub skills_mutations: MutationTracker,
     pub skills_scope_filter: tabs::skills::SkillScopeFilter,
     pub skills_search_input: Entity<TextInput>,
     pub skills_show_all: bool,
@@ -377,6 +379,7 @@ impl SettingsWindow {
             features_slot: ConfigLoadSlot::default(),
             feature_scope: crate::pi_config::features::FeatureScope::Global,
             mcp_slot: ConfigLoadSlot::default(),
+            mcp_mutations: MutationTracker::default(),
             mcp_live_probing: false,
             mcp_scope_filter: tabs::mcp::McpScopeFilter::All,
             mcp_expanded_tools: HashSet::new(),
@@ -384,6 +387,7 @@ impl SettingsWindow {
             mcp_editor: None,
             mcp_oauth_in_flight: None,
             skills_slot: ConfigLoadSlot::default(),
+            skills_mutations: MutationTracker::default(),
             skills_scope_filter: tabs::skills::SkillScopeFilter::All,
             skills_search_input,
             skills_show_all: false,
@@ -520,12 +524,31 @@ impl SettingsWindow {
         });
     }
 
+    pub fn active_workspace_preset_name(&self, cx: &App) -> Option<String> {
+        let active_project = self.active_local_project(cx);
+        let settings = Settings::get(cx);
+        let chat = self
+            .runtime
+            .read(cx)
+            .active_chat
+            .as_ref()
+            .and_then(|weak| weak.upgrade())?;
+        let view = chat.read(cx);
+        tabs::features::resolve_active_workspace_preset(
+            view.workspace_path(),
+            active_project.as_deref(),
+            &self.selected_setup,
+            settings,
+            view.workspace_preset_name(),
+        )
+    }
+
     pub fn load_features_async(&mut self, force: bool, cx: &mut Context<Self>) {
         let dir = self.selected_agent_dir(cx);
         let project = self.active_local_project(cx);
-        let cache_key = dir.clone().map(|d| match &project {
-            Some(p) => d.join(format!("__proj__{}", p.display())),
-            None => d,
+        let workspace_preset = self.active_workspace_preset_name(cx);
+        let cache_key = dir.as_deref().map(|d| {
+            tabs::features::features_cache_key(d, project.as_deref(), workspace_preset.as_deref())
         });
         if !force && self.features_slot.dir == cache_key && self.features_slot.value.is_some() {
             return;
@@ -533,9 +556,11 @@ impl SettingsWindow {
         let token = self.features_slot.begin(cache_key.clone());
         let bg = cx.background_spawn(async move {
             match dir {
-                Some(agent_dir) => {
-                    crate::pi_config::features::load_effective(&agent_dir, project.as_deref(), None)
-                }
+                Some(agent_dir) => crate::pi_config::features::load_effective(
+                    &agent_dir,
+                    project.as_deref(),
+                    workspace_preset.as_deref(),
+                ),
                 None => Err("no local agent directory available".to_string()),
             }
         });
@@ -560,10 +585,12 @@ impl SettingsWindow {
             return;
         };
         let project = self.active_local_project(cx);
-        let cache_key = Some(match &project {
-            Some(p) => agent_dir.join(format!("__proj__{}", p.display())),
-            None => agent_dir.clone(),
-        });
+        let workspace_preset = self.active_workspace_preset_name(cx);
+        let cache_key = Some(tabs::features::features_cache_key(
+            &agent_dir,
+            project.as_deref(),
+            workspace_preset.as_deref(),
+        ));
         let token = self.features_slot.begin(cache_key.clone());
         let bg = cx.background_spawn(async move {
             crate::pi_config::features::set_feature(
@@ -572,6 +599,11 @@ impl SettingsWindow {
                 &scope,
                 key,
                 value,
+            )?;
+            crate::pi_config::features::load_effective(
+                &agent_dir,
+                project.as_deref(),
+                workspace_preset.as_deref(),
             )
         });
         self._features_task = cx.spawn(async move |this, cx| {
@@ -588,7 +620,6 @@ impl SettingsWindow {
         });
     }
 
-
     pub fn reset_feature_scope(
         &mut self,
         scope: crate::pi_config::features::FeatureScope,
@@ -598,13 +629,20 @@ impl SettingsWindow {
             return;
         };
         let project = self.active_local_project(cx);
-        let cache_key = Some(match &project {
-            Some(p) => agent_dir.join(format!("__proj__{}", p.display())),
-            None => agent_dir.clone(),
-        });
+        let workspace_preset = self.active_workspace_preset_name(cx);
+        let cache_key = Some(tabs::features::features_cache_key(
+            &agent_dir,
+            project.as_deref(),
+            workspace_preset.as_deref(),
+        ));
         let token = self.features_slot.begin(cache_key.clone());
         let bg = cx.background_spawn(async move {
-            crate::pi_config::features::reset_scope(&agent_dir, project.as_deref(), &scope)
+            crate::pi_config::features::reset_scope(&agent_dir, project.as_deref(), &scope)?;
+            crate::pi_config::features::load_effective(
+                &agent_dir,
+                project.as_deref(),
+                workspace_preset.as_deref(),
+            )
         });
         self._features_task = cx.spawn(async move |this, cx| {
             let res = bg.await;
@@ -630,6 +668,7 @@ impl SettingsWindow {
         if !force && self.mcp_slot.dir == cache_key && self.mcp_slot.value.is_some() {
             return;
         }
+        self.mcp_live_probing = false;
         let token = self.mcp_slot.begin(cache_key.clone());
         let installation = self.selected_installation(cx);
         let bg_disk = cx.background_spawn({
@@ -747,28 +786,38 @@ impl SettingsWindow {
                 }
             }
         };
+        self.mcp_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::mcp::upsert_server(&agent_dir, project.as_deref(), scope, &draft)
         });
-        self._mcp_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
-            let _ = this.update(cx, |this, cx| match res {
-                Ok(()) => {
-                    this.mcp_editor = None;
-                    this.needs_reload_banner = true;
-                    this.load_mcp_async(true, cx);
-                    cx.notify();
-                }
-                Err(err) => {
-                    if let Some(editor) = &mut this.mcp_editor {
-                        editor.error = Some(err);
-                    } else {
-                        this.notice = Some((err, Color::Warning));
+            let _ = this.update(cx, |this, cx| {
+                let settled = this.mcp_mutations.finish();
+                match res {
+                    Ok(()) => {
+                        this.mcp_editor = None;
+                        this.needs_reload_banner = true;
+                        if settled {
+                            this.load_mcp_async(true, cx);
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                    Err(err) => {
+                        if let Some(editor) = &mut this.mcp_editor {
+                            editor.error = Some(err);
+                        } else {
+                            this.notice = Some((err, Color::Warning));
+                        }
+                        if settled {
+                            this.load_mcp_async(true, cx);
+                        }
+                        cx.notify();
+                    }
                 }
             });
-        });
+        })
+        .detach();
     }
 
     pub fn set_mcp_enabled(
@@ -782,6 +831,7 @@ impl SettingsWindow {
             return;
         };
         let project = self.active_local_project(cx);
+        self.mcp_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::mcp::set_server_enabled(
                 &agent_dir,
@@ -791,19 +841,21 @@ impl SettingsWindow {
                 enabled,
             )
         });
-        self._mcp_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.mcp_mutations.finish();
                 match res {
-                    Ok(()) => {
-                        this.needs_reload_banner = true;
-                        this.load_mcp_async(true, cx);
-                    }
+                    Ok(()) => this.needs_reload_banner = true,
                     Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                if settled {
+                    this.load_mcp_async(true, cx);
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn set_mcp_exposure(
@@ -817,6 +869,7 @@ impl SettingsWindow {
             return;
         };
         let project = self.active_local_project(cx);
+        self.mcp_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::mcp::set_server_exposure(
                 &agent_dir,
@@ -826,19 +879,21 @@ impl SettingsWindow {
                 exposure,
             )
         });
-        self._mcp_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.mcp_mutations.finish();
                 match res {
-                    Ok(()) => {
-                        this.needs_reload_banner = true;
-                        this.load_mcp_async(true, cx);
-                    }
+                    Ok(()) => this.needs_reload_banner = true,
                     Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                if settled {
+                    this.load_mcp_async(true, cx);
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn remove_mcp_server(
@@ -852,22 +907,25 @@ impl SettingsWindow {
         };
         let project = self.active_local_project(cx);
         self.mcp_confirm_delete = None;
+        self.mcp_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::mcp::remove_server(&agent_dir, project.as_deref(), scope, &name)
         });
-        self._mcp_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.mcp_mutations.finish();
                 match res {
-                    Ok(()) => {
-                        this.needs_reload_banner = true;
-                        this.load_mcp_async(true, cx);
-                    }
+                    Ok(()) => this.needs_reload_banner = true,
                     Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                if settled {
+                    this.load_mcp_async(true, cx);
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn cancel_mcp_oauth(&mut self, cx: &mut Context<Self>) {
@@ -948,6 +1006,7 @@ impl SettingsWindow {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_mcp_oauth(cx);
         let Some(installation) = self.selected_installation(cx) else {
             return;
         };
@@ -1010,22 +1069,25 @@ impl SettingsWindow {
         let Some(agent_dir) = self.selected_agent_dir(cx) else {
             return;
         };
+        self.skills_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::skills::set_enable_skill_commands(&agent_dir, enabled)
         });
-        self._skills_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.skills_mutations.finish();
                 match res {
-                    Ok(_) => {
-                        this.needs_reload_banner = true;
-                        this.load_skills_async(true, cx);
-                    }
+                    Ok(_) => this.needs_reload_banner = true,
                     Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                if settled {
+                    this.load_skills_async(true, cx);
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn open_new_skill_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1051,35 +1113,45 @@ impl SettingsWindow {
         let Some(draft) = self.new_skill_editor.as_ref().map(|ed| ed.build_draft(cx)) else {
             return;
         };
+        self.skills_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::skills::create_skill(&agent_dir, project.as_deref(), &draft)
         });
-        self._skills_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
-            let _ = this.update(cx, |this, cx| match res {
-                Ok(created_path) => {
-                    this.new_skill_editor = None;
-                    this.needs_reload_banner = true;
-                    this.load_skills_async(true, cx);
-                    AppBridge::dispatch(
-                        crate::app_bridge::HubCommand::OpenFileInInspector {
-                            path: created_path,
-                            line: None,
-                        },
-                        cx,
-                    );
-                    cx.notify();
-                }
-                Err(err) => {
-                    if let Some(ed) = &mut this.new_skill_editor {
-                        ed.error = Some(err);
-                    } else {
-                        this.notice = Some((err, Color::Warning));
+            let _ = this.update(cx, |this, cx| {
+                let settled = this.skills_mutations.finish();
+                match res {
+                    Ok(created_path) => {
+                        this.new_skill_editor = None;
+                        this.needs_reload_banner = true;
+                        if settled {
+                            this.load_skills_async(true, cx);
+                        }
+                        AppBridge::dispatch(
+                            crate::app_bridge::HubCommand::OpenFileInInspector {
+                                path: created_path,
+                                line: None,
+                            },
+                            cx,
+                        );
+                        cx.notify();
                     }
-                    cx.notify();
+                    Err(err) => {
+                        if let Some(ed) = &mut this.new_skill_editor {
+                            ed.error = Some(err);
+                        } else {
+                            this.notice = Some((err, Color::Warning));
+                        }
+                        if settled {
+                            this.load_skills_async(true, cx);
+                        }
+                        cx.notify();
+                    }
                 }
             });
-        });
+        })
+        .detach();
     }
 
     pub fn prompt_import_skill(
@@ -1097,13 +1169,14 @@ impl SettingsWindow {
             multiple: false,
             prompt: Some(t!("settings-skills-import-prompt").into()),
         });
-        self._skills_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = prompt.await else {
                 return;
             };
             let Some(source) = paths.into_iter().next() else {
                 return;
             };
+            let _ = this.update(cx, |this, _| this.skills_mutations.begin());
             let bg = cx.background_spawn(async move {
                 crate::pi_config::skills::import_skill(
                     &agent_dir,
@@ -1114,17 +1187,21 @@ impl SettingsWindow {
             });
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.skills_mutations.finish();
                 match res {
                     Ok(_) => {
                         this.needs_reload_banner = true;
                         this.notice = Some((t!("settings-skills-imported"), Color::Success));
-                        this.load_skills_async(true, cx);
                     }
                     Err(err) => this.notice = Some((err, Color::Warning)),
                 }
+                if settled {
+                    this.load_skills_async(true, cx);
+                }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn trash_skill_entry(
@@ -1137,22 +1214,25 @@ impl SettingsWindow {
         };
         let project = self.active_local_project(cx);
         self.skill_confirm_trash = None;
+        self.skills_mutations.begin();
         let bg = cx.background_spawn(async move {
             crate::pi_config::skills::trash_skill(&agent_dir, project.as_deref(), &skill)
         });
-        self._skills_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
+                let settled = this.skills_mutations.finish();
                 match res {
-                    Ok(()) => {
-                        this.needs_reload_banner = true;
-                        this.load_skills_async(true, cx);
-                    }
+                    Ok(()) => this.needs_reload_banner = true,
                     Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                if settled {
+                    this.load_skills_async(true, cx);
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn load_native_plugins_async(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -1485,7 +1565,7 @@ impl SettingsWindow {
     }
 
     pub fn load_custom_provider_models(&mut self, cx: &mut Context<Self>) {
-        let (base_url, api, api_key) = {
+        let (agent_dir, original_id, base_url, api, api_key_input, clear_api_key) = {
             let Some(ed) = &mut self.custom_provider_editor else {
                 return;
             };
@@ -1494,19 +1574,33 @@ impl SettingsWindow {
             let base_url = ed.base_url_input.read(cx).text().trim().to_string();
             let api = ed.api.clone();
             let raw_key = ed.api_key_input.read(cx).text().trim().to_string();
-            let api_key = if raw_key.is_empty() {
+            let api_key_input = if raw_key.is_empty() {
                 None
             } else {
                 Some(raw_key)
             };
-            (base_url, api, api_key)
+            (
+                ed.target_agent_dir.clone(),
+                ed.original_id.clone(),
+                base_url,
+                api,
+                api_key_input,
+                ed.clear_api_key,
+            )
         };
         cx.notify();
         let bg = cx.background_spawn(async move {
+            // Resolve any stored plaintext key strictly inside the background thread; never return it to UI state.
+            let effective_key = crate::pi_config::providers::resolve_stored_api_key_for_probe(
+                &agent_dir,
+                original_id.as_deref(),
+                api_key_input.as_deref(),
+                clear_api_key,
+            );
             crate::pi_config::providers::fetch_endpoint_models(
                 &base_url,
                 &api,
-                api_key.as_deref(),
+                effective_key.as_deref(),
             )
         });
         self._load_models_task = cx.spawn(async move |this, cx| {
@@ -2874,7 +2968,7 @@ impl Render for SettingsWindow {
             .as_deref()
             .and_then(crate::remote_path::host)
             .map(str::to_string);
-        let remote_banner = (Self::tab_uses_local_pi_config(self.active_tab))
+        let remote_banner = tab_shows_remote_fallback_banner(self.active_tab, self.plugin_track)
             .then_some(remote_host)
             .flatten()
             .map(|host| {
@@ -3049,6 +3143,30 @@ impl<T> ConfigLoadSlot<T> {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct MutationTracker {
+    in_flight: usize,
+}
+
+impl MutationTracker {
+    pub fn begin(&mut self) {
+        self.in_flight = self.in_flight.saturating_add(1);
+    }
+
+    pub fn finish(&mut self) -> bool {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.in_flight == 0
+    }
+}
+
+pub fn tab_shows_remote_fallback_banner(
+    tab: SettingsTab,
+    plugin_track: tabs::plugins::PluginTrack,
+) -> bool {
+    SettingsWindow::tab_uses_local_pi_config(tab)
+        || (tab == SettingsTab::Plugins && plugin_track != tabs::plugins::PluginTrack::AppPlugins)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3063,5 +3181,38 @@ mod tests {
         assert!(slot.value.is_none());
         assert!(slot.finish(g2, Some(PathBuf::from("/b")), Ok("fresh".into())));
         assert_eq!(slot.value.as_ref().and_then(|r| r.as_ref().ok()).map(String::as_str), Some("fresh"));
+    }
+
+    #[test]
+    fn mutation_tracker_waits_for_all_overlapping_writes_before_reloading() {
+        let mut tracker = MutationTracker::default();
+        tracker.begin();
+        tracker.begin();
+        assert!(!tracker.finish(), "must not reload while second mutation is still in flight");
+        assert!(tracker.finish(), "must reload once final overlapping mutation finishes");
+    }
+
+    #[test]
+    fn plugins_pi_tracks_show_remote_fallback_banner_while_app_plugins_does_not() {
+        assert!(!tab_shows_remote_fallback_banner(
+            SettingsTab::Plugins,
+            tabs::plugins::PluginTrack::AppPlugins
+        ));
+        assert!(tab_shows_remote_fallback_banner(
+            SettingsTab::Plugins,
+            tabs::plugins::PluginTrack::PiNativePlugins
+        ));
+        assert!(tab_shows_remote_fallback_banner(
+            SettingsTab::Plugins,
+            tabs::plugins::PluginTrack::PiJsPackages
+        ));
+        assert!(tab_shows_remote_fallback_banner(
+            SettingsTab::Features,
+            tabs::plugins::PluginTrack::AppPlugins
+        ));
+        assert!(!tab_shows_remote_fallback_banner(
+            SettingsTab::General,
+            tabs::plugins::PluginTrack::AppPlugins
+        ));
     }
 }

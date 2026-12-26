@@ -186,8 +186,9 @@ impl CancelHandle {
 pub struct CancellableChild {
     child: Child,
     cancelled: Arc<AtomicBool>,
-    stdout_thread: thread::JoinHandle<Vec<u8>>,
-    stderr_thread: thread::JoinHandle<Vec<u8>>,
+    finished: bool,
+    stdout_thread: Option<thread::JoinHandle<Vec<u8>>>,
+    stderr_thread: Option<thread::JoinHandle<Vec<u8>>>,
 }
 
 fn kill_process_tree(child: &mut Child) {
@@ -217,13 +218,18 @@ impl CancellableChild {
         let status = loop {
             if self.cancelled.load(Ordering::SeqCst) {
                 kill_process_tree(&mut self.child);
+                self.finished = true;
                 return Err("command cancelled".to_string());
             }
             match self.child.try_wait() {
-                Ok(Some(status)) => break status,
+                Ok(Some(status)) => {
+                    self.finished = true;
+                    break status;
+                }
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         kill_process_tree(&mut self.child);
+                        self.finished = true;
                         return Err(format!(
                             "command timed out after {:.1}s",
                             timeout.as_secs_f64()
@@ -233,18 +239,36 @@ impl CancellableChild {
                 }
                 Err(error) => {
                     kill_process_tree(&mut self.child);
+                    self.finished = true;
                     return Err(format!("wait for pi command: {error}"));
                 }
             }
         };
-        let stdout = self.stdout_thread.join().unwrap_or_default();
-        let stderr = self.stderr_thread.join().unwrap_or_default();
+        let stdout = self
+            .stdout_thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
+        let stderr = self
+            .stderr_thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
         Ok(place::Output {
             success: status.success(),
             status: status.to_string(),
             stdout,
             stderr,
         })
+    }
+}
+
+impl Drop for CancellableChild {
+    fn drop(&mut self) {
+        if !self.finished {
+            kill_process_tree(&mut self.child);
+            self.finished = true;
+        }
     }
 }
 
@@ -358,8 +382,9 @@ impl Installation {
         Ok(CancellableChild {
             child,
             cancelled: Arc::new(AtomicBool::new(false)),
-            stdout_thread,
-            stderr_thread,
+            finished: false,
+            stdout_thread: Some(stdout_thread),
+            stderr_thread: Some(stderr_thread),
         })
     }
 
@@ -1798,5 +1823,39 @@ Commands:\n\
         killer.join().unwrap();
         assert!(cancelled.is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_cancellable_child_kills_subprocess_tree() {
+        let dir = TestDir::new("drop-kills");
+        let script = dir.write_executable("bin/sleeper", "#!/bin/sh\nsleep 15\n");
+        let installation = Installation {
+            executable: script,
+            version: Version::find_in("1.0.0").unwrap(),
+            flavor: PiFlavor::PiRs,
+            launch: Launch::default(),
+        };
+        let child = installation
+            .spawn_cancellable_in(None, &[])
+            .expect("spawns sleeper");
+        let pid = child.child.id() as libc::pid_t;
+        drop(child);
+
+        // Wait briefly for OS reap after Drop kills the process group.
+        let mut alive = true;
+        for _ in 0..30 {
+            // SAFETY: signal 0 probes process existence without sending a signal.
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc != 0 {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !alive,
+            "dropping CancellableChild must kill its spawned subprocess (pid {pid} still alive)"
+        );
     }
 }

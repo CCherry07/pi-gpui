@@ -730,6 +730,35 @@ fn curl_json_get(url: &str, headers: &[(&str, String)]) -> Result<String, String
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Resolves the API key to send for an in-memory background `Load Models` probe:
+/// uses the explicit user input if provided, returns `None` if the user chose to
+/// clear the stored key, or reads `providers[provider_id].apiKey` strictly in memory
+/// inside the background thread (never exposed to UI state or logs).
+pub fn resolve_stored_api_key_for_probe(
+    agent_dir: &Path,
+    provider_id: Option<&str>,
+    input_key: Option<&str>,
+    clear_api_key: bool,
+) -> Option<String> {
+    if let Some(explicit) = input_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(explicit.to_string());
+    }
+    if clear_api_key {
+        return None;
+    }
+    let id = provider_id?;
+    let root = read_json_object(&models_file(agent_dir)).ok()?;
+    root.get("providers")?
+        .as_object()?
+        .get(id)?
+        .as_object()?
+        .get("apiKey")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn fetch_endpoint_models(
     base_url: &str,
     api: &str,
@@ -1090,5 +1119,52 @@ mod tests {
         let parsed_ollama = parse_discovered_models(&ollama).unwrap();
         assert_eq!(parsed_ollama.len(), 1);
         assert_eq!(parsed_ollama[0].id, "qwen2.5-coder:14b");
+    }
+
+    #[test]
+    fn load_models_probe_falls_back_to_stored_plaintext_key_unless_cleared() {
+        let root = temp_dir("probe-stored-key");
+        let agent_dir = root.join("agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        fs::write(
+            models_file(&agent_dir),
+            serde_json::to_string_pretty(&json!({
+                "providers": {
+                    "acme": {
+                        "baseUrl": "https://api.acme.ai/v1",
+                        "api": "openai-completions",
+                        "apiKey": "sk-live-secret-999"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_stored_api_key_for_probe(&agent_dir, Some("acme"), None, false).as_deref(),
+            Some("sk-live-secret-999")
+        );
+        assert_eq!(
+            resolve_stored_api_key_for_probe(&agent_dir, Some("acme"), Some("   "), false)
+                .as_deref(),
+            Some("sk-live-secret-999")
+        );
+        assert_eq!(
+            resolve_stored_api_key_for_probe(&agent_dir, Some("acme"), None, true),
+            None
+        );
+        assert_eq!(
+            resolve_stored_api_key_for_probe(
+                &agent_dir,
+                Some("acme"),
+                Some("sk-override"),
+                false
+            )
+            .as_deref(),
+            Some("sk-override")
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
