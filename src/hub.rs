@@ -135,24 +135,75 @@ const TRAFFIC_LIGHT_PADDING: f32 = 84.;
 
 pub fn bind_keys(cx: &mut App) {
     folder_picker::bind_keys(cx);
-    let bindings = [
-        crate::keys::key_binding("cmd-o", AddWorkspace, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-n", NewChat, Some(KEY_CONTEXT), cx),
-        // ⌘+ is ⌘= on most layouts; both work, as in Zed.
-        crate::keys::key_binding("cmd-=", IncreaseTextSize, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-+", IncreaseTextSize, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd--", DecreaseTextSize, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-0", ResetTextSize, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-w", CloseChat, Some(KEY_CONTEXT), cx),
+    let mut bindings = vec![
+        crate::keys::key_binding_for("add_project", "cmd-o", AddWorkspace, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for("new_session", "cmd-n", NewChat, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for(
+            "increase_text_size",
+            "cmd-+",
+            IncreaseTextSize,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "decrease_text_size",
+            "cmd--",
+            DecreaseTextSize,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "reset_text_size",
+            "cmd-0",
+            ResetTextSize,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for("close_session", "cmd-w", CloseChat, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-shift-e", ToggleDetails, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CancelRename, Some(RENAME_CONTEXT)),
-        crate::keys::key_binding("cmd-b", ToggleLeftDock, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-r", ToggleRightDock, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("alt-cmd-i", ToggleRightDock, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-j", ToggleTerminal, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("alt-cmd-l", ToggleSidecar, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-[", HistoryBack, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-]", HistoryForward, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for(
+            "toggle_left_panel",
+            "cmd-b",
+            ToggleLeftDock,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "toggle_right_panel",
+            "cmd-r",
+            ToggleRightDock,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "toggle_terminal",
+            "cmd-j",
+            ToggleTerminal,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "toggle_sidecar",
+            "alt-cmd-l",
+            ToggleSidecar,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "history_back",
+            "cmd-[",
+            HistoryBack,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding_for(
+            "history_forward",
+            "cmd-]",
+            HistoryForward,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
         crate::keys::key_binding("cmd-w", CloseInspectorTab, Some(INSPECTOR_CONTEXT), cx),
         crate::keys::key_binding(
             "cmd-shift-[",
@@ -166,9 +217,21 @@ pub fn bind_keys(cx: &mut App) {
             Some(INSPECTOR_CONTEXT),
             cx,
         ),
-        crate::keys::key_binding("cmd-shift-r", ReloadSessions, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for(
+            "reload_sessions",
+            "cmd-shift-r",
+            ReloadSessions,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
         crate::keys::key_binding("alt-cmd-r", ReloadAllSessions, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-shift-f", SearchSessions, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for(
+            "search_sessions",
+            "cmd-shift-f",
+            SearchSessions,
+            Some(KEY_CONTEXT),
+            cx,
+        ),
         KeyBinding::new("escape", CloseSessionSearch, Some(search::SEARCH_CONTEXT)),
         crate::keys::key_binding(
             "alt-cmd-c",
@@ -190,6 +253,23 @@ pub fn bind_keys(cx: &mut App) {
         ),
         crate::keys::key_binding("alt-cmd-j", JumpToAttention, Some(KEY_CONTEXT), cx),
     ];
+    // ⌘+ is ⌘= on most layouts; preserve the alias when not overridden.
+    if !crate::keys::is_overridden("increase_text_size", cx) {
+        bindings.push(crate::keys::key_binding(
+            "cmd-=",
+            IncreaseTextSize,
+            Some(KEY_CONTEXT),
+            cx,
+        ));
+    }
+    if !crate::keys::is_overridden("toggle_right_panel", cx) {
+        bindings.push(crate::keys::key_binding(
+            "alt-cmd-i",
+            ToggleRightDock,
+            Some(KEY_CONTEXT),
+            cx,
+        ));
+    }
     cx.bind_keys(bindings);
     #[cfg(target_os = "macos")]
     cx.bind_keys([

@@ -445,6 +445,37 @@ impl PluginRegistry {
         self.commands.iter().filter(|command| command.in_composer)
     }
 
+    pub fn shortcut_refs(&self) -> Vec<crate::keys::PluginShortcutRef> {
+        self.commands
+            .iter()
+            .filter_map(|cmd| {
+                cmd.keybinding.as_ref().map(|keys| crate::keys::PluginShortcutRef {
+                    id: cmd.id.to_string(),
+                    title: cmd.title.to_string(),
+                    binding: keys.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn command_key_bindings(&self, cx: &gpui::App) -> Vec<gpui::KeyBinding> {
+        self.commands
+            .iter()
+            .filter_map(|cmd| {
+                cmd.keybinding.as_ref().map(|keys| {
+                    crate::keys::key_binding(
+                        keys,
+                        RunPluginCommand {
+                            command: cmd.id.clone(),
+                        },
+                        Some(self.key_context),
+                        cx,
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub fn is_command_active(&self, command: &str) -> bool {
         self.active_commands.contains(command)
     }

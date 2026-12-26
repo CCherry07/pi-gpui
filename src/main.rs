@@ -147,25 +147,7 @@ fn main() {
         // it; macOS and Windows keep their native prompts.
         #[cfg(target_os = "linux")]
         ui::prompt::install(cx);
-        text_input::bind_keys(cx);
-        chat::bind_keys(cx);
-        file_tree::bind_keys(cx);
-        file_view::bind_keys(cx);
-        hub::bind_keys(cx);
-        settings_ui::bind_keys(cx);
-        cx.bind_keys([
-            crate::keys::key_binding("cmd-q", Quit, None, cx),
-            crate::keys::key_binding("cmd-,", app_bridge::OpenSettings, None, cx),
-        ]);
-        // Windows users close a window with Alt+F4; the custom title bar does
-        // not leave that to the system.
-        #[cfg(target_os = "windows")]
-        cx.bind_keys([KeyBinding::new("alt-f4", Quit, None)]);
-        #[cfg(target_os = "macos")]
-        cx.bind_keys([
-            KeyBinding::new("cmd-h", Hide, None),
-            KeyBinding::new("alt-cmd-h", HideOthers, None),
-        ]);
+        rebind_all_keys(cx);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -274,6 +256,47 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// Clears and re-registers all application, module, and plugin keybindings
+/// from the latest `Settings::keybindings`, then refreshes OS menu hints.
+pub fn rebind_all_keys(cx: &mut App) {
+    cx.clear_key_bindings();
+    #[cfg(target_os = "linux")]
+    ui::prompt::bind_keys(cx);
+    text_input::bind_keys(cx);
+    chat::bind_keys(cx);
+    file_tree::bind_keys(cx);
+    file_view::bind_keys(cx);
+    hub::bind_keys(cx);
+    settings_ui::bind_keys(cx);
+    cx.bind_keys([
+        crate::keys::key_binding("cmd-q", Quit, None, cx),
+        crate::keys::key_binding_for(
+            "open_settings",
+            "cmd-,",
+            app_bridge::OpenSettings,
+            None,
+            cx,
+        ),
+    ]);
+    // Windows users close a window with Alt+F4; the custom title bar does
+    // not leave that to the system.
+    #[cfg(target_os = "windows")]
+    cx.bind_keys([KeyBinding::new("alt-f4", Quit, None)]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+    ]);
+    if let Some(plugins) = cx
+        .try_global::<app_bridge::AppBridge>()
+        .and_then(|bridge| bridge.runtime.read(cx).plugins.as_ref().and_then(|w| w.upgrade()))
+    {
+        let plugin_bindings = plugins.read(cx).command_key_bindings(cx);
+        cx.bind_keys(plugin_bindings);
+    }
+    cx.set_menus(app_menus());
 }
 
 /// Ensure legacy data migration stays isolated; `pi-code` uses its own

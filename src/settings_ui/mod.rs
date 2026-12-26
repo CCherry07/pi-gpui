@@ -81,6 +81,8 @@ pub struct SettingsWindow {
     pub code_font_input: Entity<TextInput>,
     pub custom_editor_input: Entity<TextInput>,
     pub shortcuts_filter_input: Entity<TextInput>,
+    pub shortcuts_editing_id: Option<&'static str>,
+    pub shortcuts_edit_input: Entity<TextInput>,
     pub git_executable_input: Entity<TextInput>,
     pub permission_rule_input: Entity<TextInput>,
     pub permission_rule_bucket: crate::pi_config::permissions::PermissionRuleBucket,
@@ -231,6 +233,9 @@ impl SettingsWindow {
         let shortcuts_filter_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-shortcuts-filter-placeholder"), cx)
         });
+        let shortcuts_edit_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-shortcuts-edit-placeholder"), cx)
+        });
         let skills_search_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-skills-search-placeholder"), cx)
         });
@@ -358,6 +363,7 @@ impl SettingsWindow {
             }),
             cx.observe(&search_input, |_, _, cx| cx.notify()),
             cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
+            cx.observe(&shortcuts_edit_input, |_, _, cx| cx.notify()),
             cx.observe(&skills_search_input, |_, _, cx| cx.notify()),
             cx.observe(&projects_skill_search_input, |_, _, cx| cx.notify()),
             cx.observe(&color_studio_save_name_input, |_, _, cx| cx.notify()),
@@ -417,6 +423,8 @@ impl SettingsWindow {
             code_font_input,
             custom_editor_input,
             shortcuts_filter_input,
+            shortcuts_editing_id: None,
+            shortcuts_edit_input,
             git_executable_input,
             permission_rule_input,
             permission_rule_bucket: crate::pi_config::permissions::PermissionRuleBucket::Deny,
@@ -3504,7 +3512,90 @@ impl SettingsWindow {
             self.custom_provider_editor = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
+        } else if self.shortcuts_editing_id.is_some() {
+            self.shortcuts_editing_id = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
         }
+    }
+
+    pub fn begin_shortcut_edit(
+        &mut self,
+        id: &'static str,
+        current_binding: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcuts_editing_id = Some(id);
+        let text = current_binding.to_string();
+        self.shortcuts_edit_input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+        });
+        let fh = self.shortcuts_edit_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_shortcut_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcuts_editing_id = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub fn save_shortcut_edit(
+        &mut self,
+        id: &'static str,
+        default_binding: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.shortcuts_edit_input.read(cx).text().to_string();
+        let normalized = match crate::keys::normalize_binding_input(&raw) {
+            Ok(v) => v,
+            Err(err) => {
+                self.notice = Some((err.message(), Color::Error));
+                cx.notify();
+                return;
+            }
+        };
+        let mut overrides = Settings::get(cx).keybindings.clone();
+        let canonical_default = crate::keys::normalize_binding_input(default_binding)
+            .unwrap_or_else(|_| default_binding.to_string());
+        if normalized == canonical_default {
+            overrides.remove(id);
+        } else {
+            overrides.insert(id.to_string(), normalized);
+        }
+        let value = serde_json::to_value(&overrides).unwrap_or_else(|_| serde_json::json!({}));
+        crate::settings::set(cx, "keybindings", value);
+        self.shortcuts_editing_id = None;
+        self.notice = Some((t!("settings-shortcuts-saved-notice"), Color::Success));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub fn reset_shortcut_binding(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut overrides = Settings::get(cx).keybindings.clone();
+        if overrides.remove(id).is_none() {
+            return;
+        }
+        let value = serde_json::to_value(&overrides).unwrap_or_else(|_| serde_json::json!({}));
+        crate::settings::set(cx, "keybindings", value);
+        if self.shortcuts_editing_id == Some(id) {
+            self.shortcuts_editing_id = None;
+        }
+        self.notice = Some((t!("settings-shortcuts-reset-notice"), Color::Success));
+        cx.notify();
+    }
+
+    pub fn reset_all_shortcut_bindings(&mut self, cx: &mut Context<Self>) {
+        if Settings::get(cx).keybindings.is_empty() {
+            return;
+        }
+        crate::settings::set(cx, "keybindings", serde_json::json!({}));
+        self.shortcuts_editing_id = None;
+        self.notice = Some((t!("settings-shortcuts-reset-all-notice"), Color::Success));
+        cx.notify();
     }
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

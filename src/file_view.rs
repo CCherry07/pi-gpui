@@ -67,7 +67,7 @@ const UNWRAPPED_WIDTH_SLACK: f32 = 24.;
 pub fn bind_keys(cx: &mut gpui::App) {
     let bindings = [
         crate::keys::key_binding("cmd-c", CopySelection, Some(KEY_CONTEXT), cx),
-        crate::keys::key_binding("cmd-f", FindInSession, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding_for("find", "cmd-f", FindInSession, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-g", FindNext, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-shift-g", FindPrevious, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-f8", NextChange, Some(KEY_CONTEXT), cx),

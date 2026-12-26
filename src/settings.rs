@@ -4,6 +4,7 @@
 //! all edit it. The Settings page rewrites only the value it changes and
 //! keeps everything else, comments included.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -254,6 +255,8 @@ pub struct Settings {
     pub git_executable: String,
     pub confirm_delete_session: bool,
     pub record_rpc_payloads: bool,
+    /// Custom keyboard shortcut overrides (`action_id -> canonical gpui binding`).
+    pub keybindings: BTreeMap<String, String>,
     /// Plugin settings: top-level `"<plugin id>.<key>"` values, checked
     /// against each plugin's declarations where they are used.
     pub plugin_values: serde_json::Map<String, Value>,
@@ -303,6 +306,7 @@ impl Default for Settings {
             git_executable: String::new(),
             confirm_delete_session: true,
             record_rpc_payloads: false,
+            keybindings: BTreeMap::new(),
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
             remote_setups: Vec::new(),
@@ -458,6 +462,20 @@ impl Settings {
             record_rpc_payloads: value["record_rpc_payloads"]
                 .as_bool()
                 .unwrap_or(defaults.record_rpc_payloads),
+            keybindings: value["keybindings"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| {
+                    let id = k.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let raw = v.as_str()?;
+                    let normalized = crate::keys::normalize_binding_input(raw).ok()?;
+                    Some((id.to_string(), normalized))
+                })
+                .collect(),
             plugin_values: value
                 .as_object()
                 .into_iter()
@@ -721,10 +739,13 @@ fn reload_if_changed(cx: &mut App) {
             }
             let prev = Settings::get(cx);
             let theme_changed = prev.theme != settings.theme
+                || prev.active_custom_theme != settings.active_custom_theme
+                || prev.theme_overrides != settings.theme_overrides
                 || prev.ui_font_scale != settings.ui_font_scale
                 || prev.ui_font_family != settings.ui_font_family
                 || prev.buffer_font_family != settings.buffer_font_family;
             let language_changed = prev.language != settings.language;
+            let keybindings_changed = prev.keybindings != settings.keybindings;
             if *prev != settings {
                 if language_changed {
                     cx.global_mut::<crate::i18n::UserLanguages>()
@@ -746,6 +767,9 @@ fn reload_if_changed(cx: &mut App) {
                 cx.set_global(settings);
                 if theme_changed {
                     apply_theme(cx);
+                }
+                if keybindings_changed && cx.has_global::<crate::app_bridge::AppBridge>() {
+                    crate::rebind_all_keys(cx);
                 }
             }
         }
@@ -1914,5 +1938,45 @@ mod tests {
         let reparsed = parse(&batched).unwrap();
         assert_eq!(reparsed.active_custom_theme, None);
         assert!(reparsed.theme_overrides.is_empty());
+    }
+
+    #[test]
+    fn keybindings_parse_normalize_ignore_invalid_and_preserve_jsonc_comments() {
+        let raw = r#"{
+            // preserve keybindings comment
+            "agent_font_size": 14,
+            "keybindings": {
+                "open_settings": "Shift+Cmd+,",
+                "change_model": "alt-cmd-m",
+                "bad_bare": "a",
+                "bad_type": 123,
+                "   ": "cmd-k"
+            }
+        }"#;
+        let parsed = parse(raw).unwrap();
+        assert_eq!(
+            parsed.keybindings.get("open_settings").map(String::as_str),
+            Some("cmd-shift-,")
+        );
+        assert_eq!(
+            parsed.keybindings.get("change_model").map(String::as_str),
+            Some("alt-cmd-m")
+        );
+        assert!(!parsed.keybindings.contains_key("bad_bare"));
+        assert!(!parsed.keybindings.contains_key("bad_type"));
+        assert_eq!(parsed.keybindings.len(), 2);
+
+        let updated = set_top_level_value(
+            raw,
+            "keybindings",
+            &json!({ "open_settings": "alt-cmd-," }),
+        );
+        assert!(updated.contains("// preserve keybindings comment"));
+        let reparsed = parse(&updated).unwrap();
+        assert_eq!(reparsed.keybindings.len(), 1);
+        assert_eq!(
+            reparsed.keybindings.get("open_settings").map(String::as_str),
+            Some("alt-cmd-,")
+        );
     }
 }

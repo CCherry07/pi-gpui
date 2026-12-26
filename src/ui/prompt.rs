@@ -192,9 +192,7 @@ impl Render for PromptOverlay {
     }
 }
 
-/// Draws every `window.prompt` of the app with [`PromptOverlay`]. Linux only;
-/// see the module comment.
-pub fn install(cx: &mut App) {
+pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Confirm, Some(PROMPT_CONTEXT)),
         KeyBinding::new("escape", Cancel, Some(PROMPT_CONTEXT)),
@@ -203,6 +201,12 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("shift-tab", SelectPrevious, Some(PROMPT_CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(PROMPT_CONTEXT)),
     ]);
+}
+
+/// Draws every `window.prompt` of the app with [`PromptOverlay`]. Linux only;
+/// see the module comment.
+pub fn install(cx: &mut App) {
+    bind_keys(cx);
     cx.set_prompt_builder(
         |_level, message, detail, actions, handle: PromptHandle, window, cx| {
             let view = PromptOverlay::new(message, detail, actions, cx);
