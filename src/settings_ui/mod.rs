@@ -90,8 +90,23 @@ pub struct SettingsWindow {
     pub new_remote_host: Entity<TextInput>,
     pub remote_setup_fields: HashMap<usize, RemoteSetupInputs>,
     pub providers_controller: Entity<tabs::providers::ProviderAuthController>,
+    pub custom_providers_slot: ConfigLoadSlot<Vec<crate::pi_config::providers::CustomProviderSummary>>,
+    pub custom_provider_confirm_delete: Option<String>,
+    pub custom_provider_editor: Option<tabs::providers::CustomProviderEditorState>,
     pub plugin_track: tabs::plugins::PluginTrack,
     pub plugin_fields: HashMap<String, Entity<TextInput>>,
+    pub native_plugins_scope: crate::pi_config::plugins::PiPluginScope,
+    pub native_plugins_slot: ConfigLoadSlot<Vec<crate::pi_config::plugins::NativePluginEntry>>,
+    pub native_plugins_busy: bool,
+    pub native_plugin_install_input: Entity<TextInput>,
+    pub js_packages_scope: crate::pi_config::plugins::PiPluginScope,
+    pub js_packages_slot: ConfigLoadSlot<Vec<crate::pi_config::plugins::JsPackageEntry>>,
+    pub js_packages_busy: bool,
+    pub js_package_install_input: Entity<TextInput>,
+    pub npm_gallery_search_input: Entity<TextInput>,
+    pub npm_gallery_loading: bool,
+    pub npm_gallery_results: Option<Result<Vec<crate::pi_config::plugins::NpmGalleryItem>, String>>,
+    pub npm_gallery_gen: u64,
     pub show_update_log: bool,
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
@@ -138,6 +153,11 @@ pub struct SettingsWindow {
     _mcp_live_task: Task<()>,
     _mcp_oauth_task: Task<()>,
     _skills_task: Task<()>,
+    _native_plugins_task: Task<()>,
+    _js_packages_task: Task<()>,
+    _npm_gallery_task: Task<()>,
+    _custom_providers_task: Task<()>,
+    _load_models_task: Task<()>,
     _trust_task: Task<()>,
     _permissions_task: Task<()>,
     _modes_task: Task<()>,
@@ -179,6 +199,15 @@ impl SettingsWindow {
         });
         let skills_search_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-skills-search-placeholder"), cx)
+        });
+        let native_plugin_install_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-plugins-native-install-ph"), cx)
+        });
+        let js_package_install_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-plugins-js-install-ph"), cx)
+        });
+        let npm_gallery_search_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-plugins-gallery-ph"), cx)
         });
         let git_executable_input = cx.new(|cx| {
             let mut input = TextInput::single_line("git", cx);
@@ -243,13 +272,35 @@ impl SettingsWindow {
                     SettingsTab::Features => this.load_features_async(false, cx),
                     SettingsTab::Mcp => this.load_mcp_async(false, cx),
                     SettingsTab::Skills => this.load_skills_async(false, cx),
+                    SettingsTab::Plugins => match this.plugin_track {
+                        tabs::plugins::PluginTrack::PiNativePlugins => {
+                            this.load_native_plugins_async(false, cx);
+                        }
+                        tabs::plugins::PluginTrack::PiJsPackages => {
+                            this.load_js_packages_async(false, cx);
+                        }
+                        tabs::plugins::PluginTrack::AppPlugins => {}
+                    },
                     _ => {}
+                }
+                cx.notify();
+            }),
+            cx.observe(&providers_controller, |this, _, cx| {
+                if this.active_tab == SettingsTab::Providers {
+                    this.load_custom_providers_async(false, cx);
                 }
                 cx.notify();
             }),
             cx.observe(&search_input, |_, _, cx| cx.notify()),
             cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
             cx.observe(&skills_search_input, |_, _, cx| cx.notify()),
+            cx.observe(&npm_gallery_search_input, |this, _, cx| {
+                if this.active_tab == SettingsTab::Plugins
+                    && this.plugin_track == tabs::plugins::PluginTrack::PiJsPackages
+                {
+                    this.schedule_npm_gallery_search(cx);
+                }
+            }),
         ];
         // Persist bounds, cancel any in-flight MCP OAuth child, and refocus main window on close.
         let weak_self = cx.entity().downgrade();
@@ -302,8 +353,23 @@ impl SettingsWindow {
             new_remote_host,
             remote_setup_fields: HashMap::new(),
             providers_controller,
+            custom_providers_slot: ConfigLoadSlot::default(),
+            custom_provider_confirm_delete: None,
+            custom_provider_editor: None,
             plugin_track: tabs::plugins::PluginTrack::AppPlugins,
             plugin_fields: HashMap::new(),
+            native_plugins_scope: crate::pi_config::plugins::PiPluginScope::Global,
+            native_plugins_slot: ConfigLoadSlot::default(),
+            native_plugins_busy: false,
+            native_plugin_install_input,
+            js_packages_scope: crate::pi_config::plugins::PiPluginScope::Global,
+            js_packages_slot: ConfigLoadSlot::default(),
+            js_packages_busy: false,
+            js_package_install_input,
+            npm_gallery_search_input,
+            npm_gallery_loading: false,
+            npm_gallery_results: None,
+            npm_gallery_gen: 0,
             show_update_log: false,
             show_rpc_log: false,
             installed_editors: Vec::new(),
@@ -347,6 +413,11 @@ impl SettingsWindow {
             _mcp_live_task: Task::ready(()),
             _mcp_oauth_task: Task::ready(()),
             _skills_task: Task::ready(()),
+            _native_plugins_task: Task::ready(()),
+            _js_packages_task: Task::ready(()),
+            _npm_gallery_task: Task::ready(()),
+            _custom_providers_task: Task::ready(()),
+            _load_models_task: Task::ready(()),
             _trust_task: Task::ready(()),
             _permissions_task: Task::ready(()),
             _modes_task: Task::ready(()),
@@ -376,6 +447,19 @@ impl SettingsWindow {
             SettingsTab::Features => self.load_features_async(force, cx),
             SettingsTab::Mcp => self.load_mcp_async(force, cx),
             SettingsTab::Skills => self.load_skills_async(force, cx),
+            SettingsTab::Plugins => match self.plugin_track {
+                tabs::plugins::PluginTrack::PiNativePlugins => {
+                    self.load_native_plugins_async(force, cx);
+                }
+                tabs::plugins::PluginTrack::PiJsPackages => {
+                    self.load_js_packages_async(force, cx);
+                    if self.npm_gallery_results.is_none() && !self.npm_gallery_loading {
+                        self.run_npm_gallery_search_now(cx);
+                    }
+                }
+                tabs::plugins::PluginTrack::AppPlugins => {}
+            },
+            SettingsTab::Providers => self.load_custom_providers_async(force, cx),
             SettingsTab::Permissions => self.load_permissions_async(force, cx),
             SettingsTab::Sessions => self.load_session_modes_async(force, cx),
             SettingsTab::Git => {
@@ -1068,6 +1152,465 @@ impl SettingsWindow {
                     Err(err) => this.notice = Some((err, Color::Warning)),
                 }
                 cx.notify();
+            });
+        });
+    }
+
+    pub fn load_native_plugins_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let project = self.active_local_project(cx);
+        let scope = self.native_plugins_scope;
+        let cache_key = dir.clone().map(|d| {
+            d.join(format!(
+                "__native_{scope:?}__{}",
+                project
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            ))
+        });
+        if !force
+            && self.native_plugins_slot.dir == cache_key
+            && self.native_plugins_slot.value.is_some()
+        {
+            return;
+        }
+        let token = self.native_plugins_slot.begin(cache_key.clone());
+        let installation = self.selected_installation(cx);
+        let bg = cx.background_spawn(async move {
+            let Some(inst) = installation else {
+                return Err("selected setup has no ready pi executable".to_string());
+            };
+            crate::pi_config::plugins::list_native_plugins(&inst, project.as_deref(), scope)
+        });
+        self._native_plugins_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.native_plugins_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn run_native_plugin_action(
+        &mut self,
+        action: crate::pi_config::plugins::NativePluginAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(installation) = self.selected_installation(cx) else {
+            self.notice = Some((t!("settings-mcp-no-pi"), Color::Warning));
+            cx.notify();
+            return;
+        };
+        let is_install = matches!(
+            action,
+            crate::pi_config::plugins::NativePluginAction::Install { .. }
+        );
+        let project = self.active_local_project(cx);
+        self.native_plugins_busy = true;
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::plugins::run_native_plugin_cmd(
+                &installation,
+                project.as_deref(),
+                action,
+            )
+        });
+        self._native_plugins_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.native_plugins_busy = false;
+                match res {
+                    Ok(msg) => {
+                        if is_install {
+                            this.native_plugin_install_input
+                                .update(cx, |i, cx| i.clear(cx));
+                        }
+                        this.needs_reload_banner = true;
+                        if !msg.is_empty() {
+                            this.notice = Some((msg, Color::Success));
+                        }
+                        this.load_native_plugins_async(true, cx);
+                    }
+                    Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn load_js_packages_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let project = self.active_local_project(cx);
+        let cache_key = dir.clone().map(|d| match &project {
+            Some(p) => d.join(format!("__js_pkgs__{}", p.display())),
+            None => d,
+        });
+        if !force
+            && self.js_packages_slot.dir == cache_key
+            && self.js_packages_slot.value.is_some()
+        {
+            return;
+        }
+        let token = self.js_packages_slot.begin(cache_key.clone());
+        let updates = self
+            .runtime
+            .read(cx)
+            .setup_snapshot(&self.selected_setup)
+            .map(|snap| snap.updates.packages.clone())
+            .unwrap_or_default();
+        let bg = cx.background_spawn(async move {
+            match dir {
+                Some(agent_dir) => crate::pi_config::plugins::load_js_packages(
+                    &agent_dir,
+                    project.as_deref(),
+                    &updates,
+                ),
+                None => Err("no local agent directory available".to_string()),
+            }
+        });
+        self._js_packages_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.js_packages_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn run_js_package_action(
+        &mut self,
+        action: crate::pi_config::plugins::JsPackageAction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(installation) = self.selected_installation(cx) else {
+            self.notice = Some((t!("settings-mcp-no-pi"), Color::Warning));
+            cx.notify();
+            return;
+        };
+        let is_install = matches!(
+            action,
+            crate::pi_config::plugins::JsPackageAction::Install { .. }
+        );
+        let project = self.active_local_project(cx);
+        self.js_packages_busy = true;
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::plugins::run_js_package_cmd(
+                &installation,
+                project.as_deref(),
+                action,
+            )
+        });
+        self._js_packages_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.js_packages_busy = false;
+                match res {
+                    Ok(msg) => {
+                        if is_install {
+                            this.js_package_install_input
+                                .update(cx, |i, cx| i.clear(cx));
+                        }
+                        this.needs_reload_banner = true;
+                        if !msg.is_empty() {
+                            this.notice = Some((msg, Color::Success));
+                        }
+                        this.load_js_packages_async(true, cx);
+                    }
+                    Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn remove_js_package(
+        &mut self,
+        scope: crate::pi_config::plugins::PiPluginScope,
+        source: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_installation(cx).is_some() {
+            self.run_js_package_action(
+                crate::pi_config::plugins::JsPackageAction::Remove { source, scope },
+                cx,
+            );
+            return;
+        }
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let project = self.active_local_project(cx);
+        self.js_packages_busy = true;
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::plugins::remove_js_package_from_settings(
+                &agent_dir,
+                project.as_deref(),
+                scope,
+                &source,
+            )
+        });
+        self._js_packages_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.js_packages_busy = false;
+                match res {
+                    Ok(()) => {
+                        this.needs_reload_banner = true;
+                        this.load_js_packages_async(true, cx);
+                    }
+                    Err(err) => this.notice = Some((err, Color::Warning)),
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn schedule_npm_gallery_search(&mut self, cx: &mut Context<Self>) {
+        self.npm_gallery_gen = self.npm_gallery_gen.wrapping_add(1);
+        let token = self.npm_gallery_gen;
+        let query = self.npm_gallery_search_input.read(cx).text().to_string();
+        self._npm_gallery_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let should_run = this
+                .update(cx, |this, cx| {
+                    if this.npm_gallery_gen != token {
+                        return false;
+                    }
+                    this.npm_gallery_loading = true;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !should_run {
+                return;
+            }
+            let res = cx
+                .background_spawn(async move {
+                    crate::pi_config::plugins::search_npm_pi_packages(&query)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.npm_gallery_gen == token {
+                    this.npm_gallery_loading = false;
+                    this.npm_gallery_results = Some(res);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn run_npm_gallery_search_now(&mut self, cx: &mut Context<Self>) {
+        self.npm_gallery_gen = self.npm_gallery_gen.wrapping_add(1);
+        let token = self.npm_gallery_gen;
+        let query = self.npm_gallery_search_input.read(cx).text().to_string();
+        self.npm_gallery_loading = true;
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::plugins::search_npm_pi_packages(&query)
+        });
+        self._npm_gallery_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.npm_gallery_gen == token {
+                    this.npm_gallery_loading = false;
+                    this.npm_gallery_results = Some(res);
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn load_custom_providers_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let provider_setup = self.providers_controller.read(cx).setup().clone();
+        let target = tabs::providers::resolve_custom_providers_target(
+            &provider_setup,
+            Settings::get(cx),
+        );
+        let dir = match target {
+            tabs::providers::CustomProvidersTarget::Local { agent_dir, .. } => Some(agent_dir),
+            _ => None,
+        };
+        if !force
+            && self.custom_providers_slot.dir == dir
+            && self.custom_providers_slot.value.is_some()
+        {
+            return;
+        }
+        let token = self.custom_providers_slot.begin(dir.clone());
+        let bg = cx.background_spawn({
+            let dir = dir.clone();
+            async move {
+                match dir {
+                    Some(agent_dir) => crate::pi_config::providers::load_custom_providers(&agent_dir),
+                    None => Ok(Vec::new()),
+                }
+            }
+        });
+        self._custom_providers_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.custom_providers_slot.finish(token, dir, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn open_custom_provider_editor(
+        &mut self,
+        setup_key: SetupKey,
+        agent_dir: PathBuf,
+        existing: Option<&crate::pi_config::providers::CustomProviderSummary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = match existing {
+            Some(summary) => tabs::providers::CustomProviderEditorState::from_summary(
+                setup_key,
+                agent_dir,
+                summary,
+                cx,
+            ),
+            None => tabs::providers::CustomProviderEditorState::new_blank(setup_key, agent_dir, cx),
+        };
+        let focus = editor.id_input.read(cx).focus_handle(cx);
+        self.custom_provider_editor = Some(editor);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn load_custom_provider_models(&mut self, cx: &mut Context<Self>) {
+        let (base_url, api, api_key) = {
+            let Some(ed) = &mut self.custom_provider_editor else {
+                return;
+            };
+            ed.loading_models = true;
+            ed.error = None;
+            let base_url = ed.base_url_input.read(cx).text().trim().to_string();
+            let api = ed.api.clone();
+            let raw_key = ed.api_key_input.read(cx).text().trim().to_string();
+            let api_key = if raw_key.is_empty() {
+                None
+            } else {
+                Some(raw_key)
+            };
+            (base_url, api, api_key)
+        };
+        cx.notify();
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::providers::fetch_endpoint_models(
+                &base_url,
+                &api,
+                api_key.as_deref(),
+            )
+        });
+        self._load_models_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(found) => {
+                    let rows: Vec<tabs::providers::CustomModelRowEditor> = found
+                        .iter()
+                        .take(30)
+                        .map(|m| tabs::providers::CustomModelRowEditor::new(Some(m), cx))
+                        .collect();
+                    if let Some(ed) = &mut this.custom_provider_editor {
+                        ed.loading_models = false;
+                        if rows.is_empty() {
+                            ed.error = Some(t!("settings-providers-load-models-empty"));
+                        } else {
+                            ed.models = rows;
+                        }
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    if let Some(ed) = &mut this.custom_provider_editor {
+                        ed.loading_models = false;
+                        ed.error = Some(err);
+                    }
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn save_custom_provider_editor(&mut self, cx: &mut Context<Self>) {
+        let (setup_key, agent_dir, draft) = {
+            let Some(ed) = &mut self.custom_provider_editor else {
+                return;
+            };
+            match ed.build_draft(cx) {
+                Ok(draft) => (ed.target_setup.clone(), ed.target_agent_dir.clone(), draft),
+                Err(err) => {
+                    ed.error = Some(err);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let token = self.custom_providers_slot.begin(Some(agent_dir.clone()));
+        let dir_for_task = agent_dir.clone();
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::providers::upsert_custom_provider(&dir_for_task, &draft)
+        });
+        self._custom_providers_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(updated) => {
+                    this.custom_provider_editor = None;
+                    let _ = this
+                        .custom_providers_slot
+                        .finish(token, Some(agent_dir), Ok(updated));
+                    AppBridge::dispatch(
+                        crate::app_bridge::HubCommand::NotifyProvidersChanged(setup_key),
+                        cx,
+                    );
+                    cx.notify();
+                }
+                Err(err) => {
+                    if let Some(ed) = &mut this.custom_provider_editor {
+                        ed.error = Some(err);
+                    } else {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn remove_custom_provider_entry(
+        &mut self,
+        setup_key: SetupKey,
+        agent_dir: PathBuf,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.custom_provider_confirm_delete = None;
+        let token = self.custom_providers_slot.begin(Some(agent_dir.clone()));
+        let dir_for_task = agent_dir.clone();
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::providers::remove_custom_provider(&dir_for_task, &id)
+        });
+        self._custom_providers_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &res {
+                    Ok(_) => AppBridge::dispatch(
+                        crate::app_bridge::HubCommand::NotifyProvidersChanged(setup_key),
+                        cx,
+                    ),
+                    Err(err) => this.notice = Some((err.clone(), Color::Warning)),
+                }
+                if this.custom_providers_slot.finish(token, Some(agent_dir), res) {
+                    cx.notify();
+                }
             });
         });
     }
@@ -1862,6 +2405,20 @@ impl SettingsWindow {
     ) {
         self.active_tab = tab;
         self.notice = None;
+        if tab == SettingsTab::Plugins {
+            match focus_key.as_deref() {
+                Some("plugins-native") => {
+                    self.plugin_track = tabs::plugins::PluginTrack::PiNativePlugins;
+                }
+                Some("plugins-packages") => {
+                    self.plugin_track = tabs::plugins::PluginTrack::PiJsPackages;
+                }
+                Some("plugins-app") => {
+                    self.plugin_track = tabs::plugins::PluginTrack::AppPlugins;
+                }
+                _ => {}
+            }
+        }
         if let Some(key) = focus_key {
             self.pulse_highlight(key, cx);
         } else {
@@ -2387,6 +2944,10 @@ impl Render for SettingsWindow {
             .new_skill_editor
             .as_ref()
             .map(|editor| tabs::skills::render_new_skill_modal(editor, has_local_project, cx));
+        let custom_provider_modal = self
+            .custom_provider_editor
+            .as_ref()
+            .map(|editor| tabs::providers::render_custom_provider_modal(editor, cx));
         let preview_overlay = self.preview_modal.as_ref().map(|modal| {
             render_file_preview_modal(
                 modal,
@@ -2448,6 +3009,7 @@ impl Render for SettingsWindow {
             )
             .children(mcp_modal)
             .children(skill_modal)
+            .children(custom_provider_modal)
             .children(preview_overlay);
 
         crate::window_frame::decorate(shell, window, cx)

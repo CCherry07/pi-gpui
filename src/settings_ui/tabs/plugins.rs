@@ -1,14 +1,22 @@
-//! Plugins & Packages tab: 3-track switcher (`App Plugins` fully functional in
-//! P0; `Pi Native Plugins` & `Pi JS Packages` honest P1 placeholders).
+//! Plugins & Packages tab: 3-track switcher (`App Plugins`, `Pi Native Plugins`,
+//! and `Pi JS Packages` + npm `pi-package` gallery).
 
 use gpui::{AnyElement, Context, ElementId, FontWeight, Window, div, prelude::*, px};
+use gpuicn::badge::{Badge, BadgeVariant};
 use serde_json::{Value, json};
 
-use crate::app_bridge::SettingsTab;
+use crate::pi::PiFlavor;
+use crate::pi_config::plugins::{
+    JsPackageAction, JsPackageEntry, NativePluginAction, NpmGalleryItem, PiPluginScope,
+};
 use crate::plugins::{PluginRegistry, PluginSetting, SettingKind};
 use crate::settings::{self, Settings};
 use crate::settings_ui::SettingsWindow;
-use crate::settings_ui::components::{settings_row, settings_section};
+use crate::settings_ui::components::{
+    settings_pi_rs_only_banner, settings_row, settings_section, settings_untrusted_project_banner,
+};
+use crate::settings_ui::tabs::features::is_pi_rs_only_blocked;
+use crate::trust::TrustState;
 use crate::ui::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,8 +61,8 @@ pub fn render(
     let track_switcher = render_track_switcher(this.plugin_track, cx);
     let body = match this.plugin_track {
         PluginTrack::AppPlugins => render_app_plugins(this, cx),
-        PluginTrack::PiNativePlugins => render_pi_native_placeholder(cx),
-        PluginTrack::PiJsPackages => render_pi_js_packages_placeholder(cx),
+        PluginTrack::PiNativePlugins => render_pi_native_plugins(this, cx),
+        PluginTrack::PiJsPackages => render_pi_js_packages(this, cx),
     };
 
     v_flex()
@@ -70,30 +78,21 @@ fn render_track_switcher(
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let tracks = [
-        (PluginTrack::AppPlugins, t!("settings-plugins-track-app"), None),
+        (PluginTrack::AppPlugins, t!("settings-plugins-track-app")),
         (
             PluginTrack::PiNativePlugins,
             t!("settings-plugins-track-native"),
-            Some("P1"),
         ),
-        (
-            PluginTrack::PiJsPackages,
-            t!("settings-plugins-track-js"),
-            Some("P1"),
-        ),
+        (PluginTrack::PiJsPackages, t!("settings-plugins-track-js")),
     ];
 
     h_flex()
         .w_full()
         .flex_wrap()
         .gap(px(8.))
-        .children(tracks.into_iter().enumerate().map(|(idx, (track, label, badge))| {
+        .children(tracks.into_iter().enumerate().map(|(idx, (track, label))| {
             let selected = active == track;
-            let text = match badge {
-                Some(phase) => format!("{label} ({phase})"),
-                None => label,
-            };
-            Button::new(ElementId::Name(format!("plugin-track-{idx}").into()), text)
+            Button::new(ElementId::Name(format!("plugin-track-{idx}").into()), label)
                 .size(ButtonSize::Compact)
                 .style(if selected {
                     ButtonStyle::Tinted(TintColor::Accent)
@@ -102,6 +101,16 @@ fn render_track_switcher(
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.plugin_track = track;
+                    match track {
+                        PluginTrack::PiNativePlugins => this.load_native_plugins_async(false, cx),
+                        PluginTrack::PiJsPackages => {
+                            this.load_js_packages_async(false, cx);
+                            if this.npm_gallery_results.is_none() && !this.npm_gallery_loading {
+                                this.run_npm_gallery_search_now(cx);
+                            }
+                        }
+                        PluginTrack::AppPlugins => {}
+                    }
                     cx.notify();
                 }))
         }))
@@ -399,77 +408,697 @@ fn render_plugin_setting_control(
     }
 }
 
-fn render_pi_native_placeholder(cx: &mut Context<SettingsWindow>) -> AnyElement {
+pub fn is_gallery_item_installed(
+    item: &NpmGalleryItem,
+    installed: &[JsPackageEntry],
+) -> bool {
+    let prefix_at = format!("{}@", item.name);
+    installed.iter().any(|entry| {
+        let stripped = entry
+            .source
+            .trim()
+            .strip_prefix("npm:")
+            .unwrap_or(entry.source.trim());
+        stripped == item.name || stripped.starts_with(&prefix_at)
+    })
+}
+
+fn render_pi_native_plugins(
+    this: &SettingsWindow,
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
     let colors = cx.theme().colors.clone();
+    if is_pi_rs_only_blocked(this.selected_flavor(cx)) {
+        return settings_pi_rs_only_banner(
+            "plugins-native-pi-rs-only",
+            t!("settings-plugins-track-native"),
+            cx,
+        );
+    }
+
+    let project = this.active_local_project(cx);
+    let agent_dir = this.selected_agent_dir(cx);
+    let project_trust = project
+        .as_deref()
+        .map(|p| crate::trust::evaluate(p, agent_dir.as_deref(), None))
+        .unwrap_or(TrustState::NotRequired);
+    let project_untrusted = matches!(project_trust, TrustState::Asked | TrustState::Untrusted);
+
+    let untrusted_banner = (this.native_plugins_scope == PiPluginScope::Project && project_untrusted)
+        .then(|| {
+            let display = project
+                .as_deref()
+                .map(crate::sessions::display_path)
+                .unwrap_or_default();
+            let entity = cx.entity().downgrade();
+            settings_untrusted_project_banner(
+                "plugins-native-untrusted",
+                display,
+                move |_, cx| {
+                    let _ = entity.update(cx, |this, cx| this.trust_active_project(cx));
+                },
+                cx,
+            )
+        });
+
+    let security_note = h_flex()
+        .w_full()
+        .px(px(10.))
+        .py(px(8.))
+        .gap(px(8.))
+        .rounded(px(6.))
+        .bg(colors.warning_background)
+        .child(
+            Icon::new(IconName::Warning)
+                .size(IconSize::Small)
+                .color(Color::Warning),
+        )
+        .child(
+            div().flex_1().min_w(px(0.)).child(
+                Label::new(t!("settings-plugins-native-security"))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Default),
+            ),
+        );
+
+    let scope = this.native_plugins_scope;
+    let blocked = scope == PiPluginScope::Project && project_untrusted;
+
+    let toolbar = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
+        .flex_wrap()
+        .child(
+            Button::new("native-scope-global", t!("settings-scope-global"))
+                .size(ButtonSize::Compact)
+                .style(if scope == PiPluginScope::Global {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.native_plugins_scope = PiPluginScope::Global;
+                    this.load_native_plugins_async(true, cx);
+                    cx.notify();
+                })),
+        )
+        .when(project.is_some(), |el| {
+            el.child(
+                Button::new("native-scope-project", t!("settings-scope-project"))
+                    .size(ButtonSize::Compact)
+                    .style(if scope == PiPluginScope::Project {
+                        ButtonStyle::Tinted(TintColor::Accent)
+                    } else {
+                        ButtonStyle::Outlined
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.native_plugins_scope = PiPluginScope::Project;
+                        this.load_native_plugins_async(true, cx);
+                        cx.notify();
+                    })),
+            )
+        })
+        .child(div().flex_1())
+        .child(
+            Button::new("native-sync", t!("settings-plugins-native-sync"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Outlined)
+                .disabled(this.native_plugins_busy || blocked)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_native_plugin_action(NativePluginAction::Sync { scope }, cx);
+                })),
+        )
+        .child(
+            Button::new("native-refresh", t!("settings-refresh"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Subtle)
+                .disabled(this.native_plugins_busy)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.load_native_plugins_async(true, cx);
+                })),
+        );
+
+    let install_bar = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(ui_px(28., cx))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.editor_background)
+                .child(this.native_plugin_install_input.clone()),
+        )
+        .child(
+            Button::new("native-install-btn", t!("settings-plugins-install"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Tinted(TintColor::Accent))
+                .disabled(this.native_plugins_busy || blocked)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let source = this
+                        .native_plugin_install_input
+                        .read(cx)
+                        .text()
+                        .trim()
+                        .to_string();
+                    if !source.is_empty() {
+                        this.run_native_plugin_action(
+                            NativePluginAction::Install { source, scope },
+                            cx,
+                        );
+                    }
+                })),
+        );
+
+    let mut rows: Vec<AnyElement> = vec![
+        security_note.into_any_element(),
+        toolbar.into_any_element(),
+        install_bar.into_any_element(),
+    ];
+
+    match this.native_plugins_slot.value.as_ref() {
+        None => rows.push(
+            Label::new(t!("settings-loading"))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        ),
+        Some(Err(err)) => rows.push(
+            Label::new(err.clone())
+                .size(LabelSize::XSmall)
+                .color(Color::Warning)
+                .into_any_element(),
+        ),
+        Some(Ok(list)) if list.is_empty() => rows.push(
+            Label::new(t!("settings-plugins-native-empty"))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        ),
+        Some(Ok(list)) => {
+            for (idx, entry) in list.iter().enumerate() {
+                let id_rm = entry.id.clone();
+                let entry_scope = entry.scope;
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(2.))
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            Label::new(entry.id.clone())
+                                                .size(LabelSize::Small)
+                                                .weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(
+                                            Badge::new(entry.version.clone())
+                                                .variant(BadgeVariant::Secondary),
+                                        )
+                                        .child(
+                                            Badge::new(entry.kind.clone())
+                                                .variant(BadgeVariant::Outline),
+                                        ),
+                                )
+                                .child(
+                                    Label::new(entry.source.clone())
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            Button::new(
+                                ElementId::Name(format!("native-remove-{idx}").into()),
+                                t!("settings-delete"),
+                            )
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Subtle)
+                            .disabled(this.native_plugins_busy || blocked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_native_plugin_action(
+                                    NativePluginAction::Remove {
+                                        id: id_rm.clone(),
+                                        scope: entry_scope,
+                                    },
+                                    cx,
+                                );
+                            })),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+
     v_flex()
         .w_full()
-        .p(px(20.))
         .gap(px(12.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.elevated_surface_background)
-        .child(
-            h_flex()
-                .gap(px(8.))
-                .items_center()
-                .child(
-                    gpuicn::badge::Badge::new("P1")
-                        .variant(gpuicn::badge::BadgeVariant::Secondary),
-                )
-                .child(
-                    Label::new(t!("settings-plugins-track-native"))
-                        .size(LabelSize::Default)
-                        .weight(FontWeight::SEMIBOLD),
-                ),
-        )
-        .child(
-            Label::new(t!("settings-plugins-native-p1-summary"))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
-        .child(
-            h_flex().pt(px(4.)).child(
-                Button::new("plugins-jump-setups", t!("settings-plugins-jump-setups"))
-                    .size(ButtonSize::Compact)
-                    .style(ButtonStyle::Outlined)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_tab(SettingsTab::PiSetups, None, cx);
-                    })),
-            ),
-        )
+        .children(untrusted_banner)
+        .child(settings_section(
+            "plugins-native",
+            t!("settings-plugins-track-native"),
+            Some(t!("settings-plugins-native-about")),
+            this.is_section_highlighted("plugins-native"),
+            rows,
+            cx,
+        ))
         .into_any_element()
 }
 
-fn render_pi_js_packages_placeholder(cx: &mut Context<SettingsWindow>) -> AnyElement {
+fn render_pi_js_packages(
+    this: &SettingsWindow,
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
     let colors = cx.theme().colors.clone();
-    v_flex()
+    let project = this.active_local_project(cx);
+    let agent_dir = this.selected_agent_dir(cx);
+    let project_trust = project
+        .as_deref()
+        .map(|p| crate::trust::evaluate(p, agent_dir.as_deref(), None))
+        .unwrap_or(TrustState::NotRequired);
+    let project_untrusted = matches!(project_trust, TrustState::Asked | TrustState::Untrusted);
+
+    let untrusted_banner = project_untrusted.then(|| {
+        let display = project
+            .as_deref()
+            .map(crate::sessions::display_path)
+            .unwrap_or_default();
+        let entity = cx.entity().downgrade();
+        settings_untrusted_project_banner(
+            "plugins-js-untrusted",
+            display,
+            move |_, cx| {
+                let _ = entity.update(cx, |this, cx| this.trust_active_project(cx));
+            },
+            cx,
+        )
+    });
+
+    let node_host_banner = (this.selected_flavor(cx) == Some(PiFlavor::PiRs)).then(|| {
+        h_flex()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.info.opacity(0.4))
+            .bg(colors.info_background)
+            .child(
+                Icon::new(IconName::Info)
+                    .size(IconSize::Small)
+                    .color(Color::Accent),
+            )
+            .child(
+                div().flex_1().min_w(px(0.)).child(
+                    Label::new(t!("settings-plugins-js-node-notice"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Default),
+                ),
+            )
+    });
+
+    let scope = this.js_packages_scope;
+    let project_install_blocked = scope == PiPluginScope::Project && project_untrusted;
+    let installed_list: Vec<JsPackageEntry> = this
+        .js_packages_slot
+        .value
+        .as_ref()
+        .and_then(|res| res.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+
+    let install_bar = h_flex()
         .w_full()
-        .p(px(20.))
-        .gap(px(12.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.elevated_surface_background)
+        .gap(px(8.))
+        .items_center()
+        .flex_wrap()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(200.))
+                .min_h(ui_px(28., cx))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.editor_background)
+                .child(this.js_package_install_input.clone()),
+        )
+        .child(
+            Button::new("js-pkg-scope-global", t!("settings-scope-global"))
+                .size(ButtonSize::Compact)
+                .style(if scope == PiPluginScope::Global {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else {
+                    ButtonStyle::Outlined
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.js_packages_scope = PiPluginScope::Global;
+                    cx.notify();
+                })),
+        )
+        .when(project.is_some(), |el| {
+            el.child(
+                Button::new("js-pkg-scope-project", t!("settings-scope-project"))
+                    .size(ButtonSize::Compact)
+                    .style(if scope == PiPluginScope::Project {
+                        ButtonStyle::Tinted(TintColor::Accent)
+                    } else {
+                        ButtonStyle::Outlined
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.js_packages_scope = PiPluginScope::Project;
+                        cx.notify();
+                    })),
+            )
+        })
+        .child(
+            Button::new("js-pkg-install", t!("settings-plugins-install"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Tinted(TintColor::Accent))
+                .disabled(this.js_packages_busy || project_install_blocked)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let source = this
+                        .js_package_install_input
+                        .read(cx)
+                        .text()
+                        .trim()
+                        .to_string();
+                    if !source.is_empty() {
+                        this.run_js_package_action(JsPackageAction::Install { source, scope }, cx);
+                    }
+                })),
+        )
+        .child(
+            Button::new("js-pkg-update-all", t!("settings-plugins-update-all"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Outlined)
+                .disabled(this.js_packages_busy)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.run_js_package_action(JsPackageAction::UpdateAll, cx);
+                })),
+        )
+        .child(
+            Button::new("js-pkg-refresh", t!("settings-refresh"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Subtle)
+                .disabled(this.js_packages_busy)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.load_js_packages_async(true, cx);
+                })),
+        );
+
+    let mut installed_rows: Vec<AnyElement> = vec![install_bar.into_any_element()];
+
+    match this.js_packages_slot.value.as_ref() {
+        None => installed_rows.push(
+            Label::new(t!("settings-loading"))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        ),
+        Some(Err(err)) => installed_rows.push(
+            Label::new(err.clone())
+                .size(LabelSize::XSmall)
+                .color(Color::Warning)
+                .into_any_element(),
+        ),
+        Some(Ok(list)) if list.is_empty() => installed_rows.push(
+            Label::new(t!("settings-plugins-js-empty"))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        ),
+        Some(Ok(list)) => {
+            for (idx, pkg) in list.iter().enumerate() {
+                let src_upd = pkg.source.clone();
+                let src_rm = pkg.source.clone();
+                let pkg_scope = pkg.scope;
+                let has_update = pkg.latest_version.is_some();
+                let scope_label = match pkg.scope {
+                    PiPluginScope::Global => t!("settings-scope-global"),
+                    PiPluginScope::Project => t!("settings-scope-project"),
+                };
+                installed_rows.push(
+                    h_flex()
+                        .w_full()
+                        .gap(px(10.))
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(3.))
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            Label::new(pkg.source.clone())
+                                                .size(LabelSize::Small)
+                                                .weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            Badge::new(scope_label)
+                                                .variant(BadgeVariant::Secondary),
+                                        )
+                                        .when(pkg.is_object_form, |el| {
+                                            el.child(
+                                                Badge::new(t!("settings-plugins-js-object-badge"))
+                                                    .variant(BadgeVariant::Outline),
+                                            )
+                                        })
+                                        .when(pkg.autoload == Some(false), |el| {
+                                            el.child(
+                                                Badge::new("autoload: false")
+                                                    .variant(BadgeVariant::Outline),
+                                            )
+                                        })
+                                        .when_some(pkg.latest_version.clone(), |el, latest| {
+                                            let cur = pkg
+                                                .installed_version
+                                                .as_deref()
+                                                .unwrap_or("?");
+                                            el.child(
+                                                Badge::new(format!("{cur} → {latest}"))
+                                                    .variant(BadgeVariant::Default),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap(px(6.))
+                                .when(has_update, |el| {
+                                    el.child(
+                                        Button::new(
+                                            ElementId::Name(format!("js-pkg-upd-{idx}").into()),
+                                            t!("settings-plugins-update"),
+                                        )
+                                        .size(ButtonSize::Compact)
+                                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                                        .disabled(this.js_packages_busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_js_package_action(
+                                                JsPackageAction::UpdateSingle {
+                                                    source: src_upd.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    Button::new(
+                                        ElementId::Name(format!("js-pkg-rm-{idx}").into()),
+                                        t!("settings-delete"),
+                                    )
+                                    .size(ButtonSize::Compact)
+                                    .style(ButtonStyle::Subtle)
+                                    .disabled(this.js_packages_busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_js_package(pkg_scope, src_rm.clone(), cx);
+                                    })),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+
+    let installed_section = settings_section(
+        "plugins-packages",
+        t!("settings-plugins-track-js"),
+        Some(t!("settings-plugins-js-about")),
+        this.is_section_highlighted("plugins-packages"),
+        installed_rows,
+        cx,
+    );
+
+    // npm pi-package Gallery section
+    let gallery_bar = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
         .child(
             h_flex()
-                .gap(px(8.))
-                .items_center()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(ui_px(28., cx))
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.editor_background)
                 .child(
-                    gpuicn::badge::Badge::new("P1")
-                        .variant(gpuicn::badge::BadgeVariant::Secondary),
+                    Icon::new(IconName::Search)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
                 )
                 .child(
-                    Label::new(t!("settings-plugins-track-js"))
-                        .size(LabelSize::Default)
-                        .weight(FontWeight::SEMIBOLD),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(this.npm_gallery_search_input.clone()),
                 ),
         )
         .child(
-            Label::new(t!("settings-plugins-js-p1-summary"))
+            Button::new("npm-gallery-search-btn", t!("settings-plugins-gallery-search"))
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Outlined)
+                .disabled(this.npm_gallery_loading)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.run_npm_gallery_search_now(cx);
+                })),
+        );
+
+    let mut gallery_rows: Vec<AnyElement> = vec![gallery_bar.into_any_element()];
+
+    if this.npm_gallery_loading {
+        gallery_rows.push(
+            Label::new(t!("settings-loading"))
                 .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
+                .color(Color::Muted)
+                .into_any_element(),
+        );
+    } else if let Some(res) = &this.npm_gallery_results {
+        match res {
+            Err(err) => gallery_rows.push(
+                Label::new(err.clone())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Warning)
+                    .into_any_element(),
+            ),
+            Ok(items) if items.is_empty() => gallery_rows.push(
+                Label::new(t!("settings-plugins-gallery-empty"))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            ),
+            Ok(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    let already = is_gallery_item_installed(item, &installed_list);
+                    let src_install = item.source.clone();
+                    gallery_rows.push(
+                        h_flex()
+                            .w_full()
+                            .gap(px(10.))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .child(
+                                                Label::new(item.name.clone())
+                                                    .size(LabelSize::Small)
+                                                    .weight(FontWeight::MEDIUM),
+                                            )
+                                            .child(
+                                                Badge::new(item.version.clone())
+                                                    .variant(BadgeVariant::Secondary),
+                                            ),
+                                    )
+                                    .when(!item.description.is_empty(), |el| {
+                                        el.child(
+                                            Label::new(item.description.clone())
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                    }),
+                            )
+                            .child(if already {
+                                Badge::new(t!("settings-plugins-installed"))
+                                    .variant(BadgeVariant::Outline)
+                                    .into_any_element()
+                            } else {
+                                Button::new(
+                                    ElementId::Name(format!("npm-gallery-inst-{idx}").into()),
+                                    t!("settings-plugins-install"),
+                                )
+                                .size(ButtonSize::Compact)
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .disabled(this.js_packages_busy || project_install_blocked)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_js_package_action(
+                                        JsPackageAction::Install {
+                                            source: src_install.clone(),
+                                            scope,
+                                        },
+                                        cx,
+                                    );
+                                }))
+                                .into_any_element()
+                            })
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+    }
+
+    let gallery_section = settings_section(
+        "plugins-npm-gallery",
+        t!("settings-plugins-gallery-title"),
+        Some(t!("settings-plugins-gallery-about")),
+        false,
+        gallery_rows,
+        cx,
+    );
+
+    v_flex()
+        .w_full()
+        .gap(px(14.))
+        .children(untrusted_banner)
+        .children(node_host_banner)
+        .child(installed_section)
+        .child(gallery_section)
         .into_any_element()
 }
 
@@ -522,5 +1151,46 @@ mod tests {
             evaluate_plugin_field_commit(&setting, &current, "7319"),
             PluginFieldCommit::Unchanged
         );
+    }
+
+    #[test]
+    fn marks_npm_gallery_items_already_installed() {
+        use crate::pi_config::plugins::{JsPackageEntry, NpmGalleryItem, PiPluginScope};
+
+        let item = NpmGalleryItem {
+            name: "@pi/subagents".into(),
+            version: "2.0.0".into(),
+            description: "Subagents".into(),
+            source: "npm:@pi/subagents".into(),
+            homepage: None,
+        };
+        let exact = vec![JsPackageEntry {
+            source: "npm:@pi/subagents".into(),
+            scope: PiPluginScope::Global,
+            is_object_form: false,
+            autoload: None,
+            installed_version: None,
+            latest_version: None,
+        }];
+        let pinned = vec![JsPackageEntry {
+            source: "npm:@pi/subagents@1.0.0".into(),
+            scope: PiPluginScope::Global,
+            is_object_form: false,
+            autoload: None,
+            installed_version: None,
+            latest_version: None,
+        }];
+        let other = vec![JsPackageEntry {
+            source: "npm:@pi/subagents-extra".into(),
+            scope: PiPluginScope::Global,
+            is_object_form: false,
+            autoload: None,
+            installed_version: None,
+            latest_version: None,
+        }];
+
+        assert!(is_gallery_item_installed(&item, &exact));
+        assert!(is_gallery_item_installed(&item, &pinned));
+        assert!(!is_gallery_item_installed(&item, &other));
     }
 }

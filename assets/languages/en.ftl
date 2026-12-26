@@ -1959,3 +1959,57 @@ settings-skills-trash = Trash
 settings-skills-confirm-trash = Move to Trash
 settings-skills-dirs-section = Skill Directories
 settings-skills-create-open = Create & Reveal
+
+
+## Settings Center P1: Pi Native Plugins, Pi JS Packages, npm Gallery & Custom Providers
+
+settings-plugins-install = Install
+settings-plugins-installed = Installed
+settings-plugins-update = Update
+settings-plugins-update-all = Update All
+settings-plugins-native-about = Install, sync, and remove compiled Rust plugins managed by pi plugin.
+settings-plugins-native-security = Native plugins load compiled dynamic libraries into Pi. Only install plugins from sources you trust.
+settings-plugins-native-sync = Sync
+settings-plugins-native-install-ph = github:owner/repo@tag, registry:id@version, URL, or local path…
+settings-plugins-native-empty = No native plugins installed in this scope.
+settings-plugins-js-about = Manage packages in settings.json ("packages") and run updates via pi.
+settings-plugins-js-node-notice = Running pi-rs: prompt, skill, and theme packages work natively; JavaScript/TypeScript executable extensions require a local Node.js runtime.
+settings-plugins-js-install-ph = npm:package-name, git:https://…, or local path…
+settings-plugins-js-empty = No Pi JS packages configured yet.
+settings-plugins-js-object-badge = Object Config
+settings-plugins-gallery-title = npm pi-package Gallery
+settings-plugins-gallery-about = Browse public npm packages tagged with the pi-package keyword.
+settings-plugins-gallery-ph = Search npm pi-package registry…
+settings-plugins-gallery-search = Search
+settings-plugins-gallery-empty = No matching pi-package results found on npm.
+
+settings-providers-custom-remote-only = Selected setup runs on remote SSH host { $host }. Custom Providers (models.json) can only be edited for local setups.
+settings-providers-custom-unavailable = No local agent directory is available for this setup.
+settings-providers-custom-add = Add Custom Provider
+settings-providers-custom-add-title = Add Custom Provider
+settings-providers-custom-edit-title = Edit Custom Provider
+settings-providers-custom-empty = No custom providers configured in models.json yet.
+settings-providers-local-badge = Local
+settings-providers-models-count = { $count ->
+    [one] 1 model
+   *[other] { $count } models
+}
+settings-providers-presets = Quick Presets (14)
+settings-providers-field-id = Provider ID
+settings-providers-field-name = Display Name (optional)
+settings-providers-field-api = API Protocol
+settings-providers-field-base-url = Base URL
+settings-providers-field-api-key = API Key / Reference (optional for local)
+settings-providers-key-stored-ph = Stored key ({ $fingerprint }) — leave blank to keep
+settings-providers-key-none = No API key
+settings-providers-key-masked = Key stored ({ $fingerprint })
+settings-providers-clear-key = Clear Stored Key
+settings-providers-key-will-clear = Will Clear Key
+settings-providers-key-write-only-hint = Use $ENV_VAR or !command to reference secrets, or paste a key (write-only; never read back in plaintext).
+settings-providers-field-models = Models
+settings-providers-load-models = Load Models
+settings-providers-load-models-empty = Endpoint returned 0 models.
+settings-providers-add-model = Add Model
+settings-providers-model-name-ph = Display name (optional)
+settings-providers-model-reasoning = Reasoning
+settings-providers-model-vision = Vision

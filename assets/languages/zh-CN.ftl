@@ -1816,3 +1816,54 @@ settings-skills-trash = 移入废纸篓
 settings-skills-confirm-trash = 确认移入废纸篓
 settings-skills-dirs-section = 技能目录路径
 settings-skills-create-open = 创建并打开
+
+
+## 设置中心 P1：Pi 原生插件、JS 扩展包、npm 画廊与自定义供应商
+
+settings-plugins-install = 安装
+settings-plugins-installed = 已安装
+settings-plugins-update = 更新
+settings-plugins-update-all = 全部更新
+settings-plugins-native-about = 管理通过 pi plugin 安装、同步与移除的编译期 Rust 原生插件。
+settings-plugins-native-security = 原生插件会在 Pi 进程内加载编译后的动态链接库，请仅安装来自可信来源的插件。
+settings-plugins-native-sync = 同步
+settings-plugins-native-install-ph = github:owner/repo@tag、registry:id@version、URL 或本地路径…
+settings-plugins-native-empty = 当前作用域下尚未安装原生插件。
+settings-plugins-js-about = 管理 settings.json 中 packages 列表并通过 pi 执行安装与更新。
+settings-plugins-js-node-notice = 当前使用 pi-rs：纯提示词/技能/主题包可直接生效；JS/TS 可执行扩展需要本机具备 Node.js 运行时。
+settings-plugins-js-install-ph = npm:包名、git:https://… 或本地路径…
+settings-plugins-js-empty = 尚未配置任何 Pi JS 扩展包。
+settings-plugins-js-object-badge = 对象配置
+settings-plugins-gallery-title = npm pi-package 扩展画廊
+settings-plugins-gallery-about = 搜索带有 pi-package 标签的公开 npm 生态扩展包。
+settings-plugins-gallery-ph = 搜索 npm pi-package 扩展…
+settings-plugins-gallery-search = 搜索
+settings-plugins-gallery-empty = 未在 npm 中找到匹配的 pi-package 扩展。
+
+settings-providers-custom-remote-only = 当前所选环境位于远程 SSH 主机 { $host }；自定义供应商（models.json）仅支持编辑本地环境。
+settings-providers-custom-unavailable = 当前所选环境没有可用的本地 agent 目录。
+settings-providers-custom-add = 添加自定义供应商
+settings-providers-custom-add-title = 添加自定义供应商
+settings-providers-custom-edit-title = 编辑自定义供应商
+settings-providers-custom-empty = models.json 中尚未配置任何自定义供应商。
+settings-providers-local-badge = 本地
+settings-providers-models-count = { $count } 个模型
+settings-providers-presets = 快捷预设（14 套）
+settings-providers-field-id = 供应商 ID
+settings-providers-field-name = 显示名称（可选）
+settings-providers-field-api = API 协议
+settings-providers-field-base-url = Base URL
+settings-providers-field-api-key = API 密钥或变量引用（本地服务可留空）
+settings-providers-key-stored-ph = 已保存密钥（{ $fingerprint }）— 留空保持不变
+settings-providers-key-none = 无 API Key
+settings-providers-key-masked = 已存密钥（{ $fingerprint }）
+settings-providers-clear-key = 清除已存密钥
+settings-providers-key-will-clear = 将清除密钥
+settings-providers-key-write-only-hint = 推荐使用 $ENV_VAR 或 !command 引用密钥；明文密钥仅写入不回显。
+settings-providers-field-models = 模型列表
+settings-providers-load-models = 加载模型
+settings-providers-load-models-empty = 服务端点返回了 0 个模型。
+settings-providers-add-model = 添加模型
+settings-providers-model-name-ph = 显示名称（可选）
+settings-providers-model-reasoning = 推理
+settings-providers-model-vision = 视觉
