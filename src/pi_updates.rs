@@ -137,15 +137,43 @@ pub fn compatibility(version: Version) -> PiCompatibility {
     }
 }
 
+/// Whether `pi` itself supports npm `@earendil-works/pi-coding-agent` self-updates.
+/// `pi-rs` rejects bare `pi update` and does not self-update from that npm package.
+pub fn supports_self_update(flavor: pi::PiFlavor) -> bool {
+    !matches!(flavor, pi::PiFlavor::PiRs)
+}
+
+/// Arguments appended to `pi update` when updating all extension packages.
+pub fn update_extensions_args(flavor: pi::PiFlavor) -> &'static [&'static str] {
+    match flavor {
+        pi::PiFlavor::PiRs => &["--extensions"],
+        pi::PiFlavor::UpstreamJs | pi::PiFlavor::Unknown => &[],
+    }
+}
+
+/// Normalizes update arguments so `pi-rs` never receives a bare `pi update`.
+pub fn effective_update_args<'a>(flavor: pi::PiFlavor, args: &'a [&'a str]) -> Vec<&'a str> {
+    if args.is_empty() && !supports_self_update(flavor) {
+        update_extensions_args(flavor).to_vec()
+    } else {
+        args.to_vec()
+    }
+}
+
 /// Looks up what can be updated, always fresh from the registry. Blocking
 /// (runs `pi list` and curl).
 pub fn check(installation: &Installation) -> Check {
-    Check {
-        pi: latest_version(PI_PACKAGE).map(|latest| {
+    let pi = if supports_self_update(installation.flavor) {
+        latest_version(PI_PACKAGE).map(|latest| {
             latest
                 .and_then(|latest| Version::find_in(&latest))
                 .filter(|latest| *latest > installation.version)
-        }),
+        })
+    } else {
+        Ok(None)
+    };
+    Check {
+        pi,
         packages: check_packages(installation),
     }
 }
@@ -173,8 +201,9 @@ fn check_packages(installation: &Installation) -> Result<Vec<PackageUpdate>, Str
 
 /// Runs `pi update <args>` and returns its output. Blocking.
 pub fn run(installation: &Installation, args: &[&str]) -> Result<String, String> {
+    let effective = effective_update_args(installation.flavor, args);
     let output = installation
-        .run(&[&["update"], args].concat(), UPDATE_TIMEOUT)
+        .run(&[&["update"], effective.as_slice()].concat(), UPDATE_TIMEOUT)
         .map_err(|error| t!("pi-could-not-run-pi", error = error))?;
     let text = format!(
         "{}{}",
@@ -400,5 +429,28 @@ mod tests {
         assert!(!is_not_found(
             "curl: (6) Could not resolve host: registry.npmjs.org"
         ));
+    }
+
+    #[test]
+    fn pi_rs_never_runs_bare_self_update() {
+        assert!(!supports_self_update(pi::PiFlavor::PiRs));
+        assert!(supports_self_update(pi::PiFlavor::UpstreamJs));
+        assert!(supports_self_update(pi::PiFlavor::Unknown));
+        assert_eq!(
+            update_extensions_args(pi::PiFlavor::PiRs),
+            &["--extensions"]
+        );
+        assert_eq!(
+            update_extensions_args(pi::PiFlavor::UpstreamJs),
+            &[] as &[&str]
+        );
+        assert_eq!(
+            effective_update_args(pi::PiFlavor::PiRs, &[]),
+            vec!["--extensions"]
+        );
+        assert_eq!(
+            effective_update_args(pi::PiFlavor::PiRs, &["npm:pi-subagents"]),
+            vec!["npm:pi-subagents"]
+        );
     }
 }

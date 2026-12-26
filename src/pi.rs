@@ -134,10 +134,46 @@ pub fn compatibility_json() -> String {
     .to_string()
 }
 
+/// Runtime flavor detected from `pi --help`.
+///
+/// We classify via `--help` rather than inspecting the executable's extension
+/// or shebang because `@pi-rs/cli` installed via npm is a Node wrapper around
+/// native `pi-rs`, and `pi --version` prints plain `pi X.Y.Z`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PiFlavor {
+    PiRs,
+    UpstreamJs,
+    #[default]
+    Unknown,
+}
+
+/// Pure classifier for `pi --help` output.
+pub fn detect_flavor_from_help(help_stdout: &str) -> PiFlavor {
+    let has_pi_rs_flag =
+        help_stdout.contains("--acp") || help_stdout.contains("--permission-mode");
+    let has_pi_rs_command = help_stdout.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        matches!(tokens.next(), Some("mcp" | "plugin" | "doctor")) && tokens.next().is_some()
+    });
+    if has_pi_rs_flag || (help_stdout.contains("Commands:") && has_pi_rs_command) {
+        return PiFlavor::PiRs;
+    }
+    let looks_like_help = help_stdout.contains("Usage:") || help_stdout.contains("Options:");
+    if looks_like_help
+        && (help_stdout.contains("--mode")
+            || help_stdout.contains("--provider")
+            || help_stdout.contains("--model"))
+    {
+        return PiFlavor::UpstreamJs;
+    }
+    PiFlavor::Unknown
+}
+
 #[derive(Clone, Debug)]
 pub struct Installation {
     pub executable: PathBuf,
     pub version: Version,
+    pub flavor: PiFlavor,
     pub launch: Launch,
 }
 
@@ -380,9 +416,20 @@ fn check_installation_in(
         details: t!("pi-unexpected-output", output = output.trim()),
     })?;
 
+    let mut help_command = command(&executable);
+    let flavor = run_with_timeout(
+        help_command
+            .arg("--help")
+            .env("PATH", path_with_executable_dir_in(&executable, env.path.as_deref())),
+        COMMAND_TIMEOUT,
+    )
+    .map(|help| detect_flavor_from_help(&help))
+    .unwrap_or(PiFlavor::Unknown);
+
     let installation = Installation {
         executable,
         version,
+        flavor,
         launch: launch.clone(),
     };
     if supports(installation.version) {
@@ -430,6 +477,7 @@ fn check_installation_there(host: &str, launch: &Launch) -> Result<Installation,
     let mut installation = Installation {
         executable: executable.clone(),
         version: MIN_PI,
+        flavor: PiFlavor::Unknown,
         launch,
     };
     let output = installation
@@ -445,6 +493,14 @@ fn check_installation_there(host: &str, launch: &Launch) -> Result<Installation,
                 String::from_utf8_lossy(&output.stderr).trim().to_string()
             },
         })?;
+    if let Ok(help_output) = installation.run(&["--help"], COMMAND_TIMEOUT) {
+        let help_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&help_output.stdout),
+            String::from_utf8_lossy(&help_output.stderr)
+        );
+        installation.flavor = detect_flavor_from_help(&help_text);
+    }
     if supports(installation.version) {
         Ok(installation)
     } else {
@@ -1181,6 +1237,7 @@ mod tests {
         let installation = |launch| Installation {
             executable: PathBuf::from("/opt/pi/bin/pi"),
             version: MIN_PI,
+            flavor: PiFlavor::Unknown,
             launch,
         };
         let variables = |installation: &Installation| -> Vec<OsString> {
@@ -1481,5 +1538,41 @@ mod tests {
             check_installation_in(&Launch::default(), &env, false).expect("falls back to -ilc node");
         assert_eq!(installation.executable, pi_path);
         assert_eq!(installation.version, Version::find_in("1.6.0").unwrap());
+    }
+
+    #[test]
+    fn detect_flavor_from_help_handles_npm_pi_rs_and_upstream_js() {
+        let pi_rs_help = "\
+Pi coding agent for the terminal\n\
+\n\
+Usage: pi [OPTIONS] [PROMPT]... [COMMAND]\n\
+\n\
+Commands:\n\
+  mcp      Configure and inspect MCP servers without starting a session\n\
+  plugin   Create, package, publish, install and manage native plugins\n\
+  update   Update configured JavaScript extension packages\n\
+\n\
+Options:\n\
+      --acp\n\
+          Serve Agent Client Protocol stable v1 over stdin/stdout\n\
+      --permission-mode <MODE>\n";
+        assert_eq!(detect_flavor_from_help(pi_rs_help), PiFlavor::PiRs);
+
+        let js_pi_help = "\
+Usage: pi [options] [prompt]\n\
+\n\
+Options:\n\
+  --mode <mode>      Output mode: text, json, rpc\n\
+  --provider <name>  Provider name\n\
+  --model <id>       Model ID\n\
+  -V, --version      Output the version number\n\
+\n\
+Commands:\n\
+  install <source>   Install a package\n\
+  list               List installed packages\n\
+  update [source]    Update pi or packages\n";
+        assert_eq!(detect_flavor_from_help(js_pi_help), PiFlavor::UpstreamJs);
+
+        assert_eq!(detect_flavor_from_help("pi 1.5.0\n"), PiFlavor::Unknown);
     }
 }

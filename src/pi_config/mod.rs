@@ -6,6 +6,7 @@
 //! `None` when `launch.host.is_some()`).
 
 pub mod defaults;
+pub mod git_env;
 pub mod lock;
 pub mod modes;
 pub mod permissions;
