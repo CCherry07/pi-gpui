@@ -2013,3 +2013,103 @@ settings-providers-add-model = Add Model
 settings-providers-model-name-ph = Display name (optional)
 settings-providers-model-reasoning = Reasoning
 settings-providers-model-vision = Vision
+
+
+## Settings Center P2: Usage & Budget FinOps Dashboard
+
+settings-budget-about = Track API spend and token efficiency via budget.db (strictly read-only) and configure pi-plugin-budget caps in budget.json.
+settings-budget-status-inactive = Inactive
+settings-budget-status-tracking = Tracking Only
+settings-budget-status-active = Gate Active
+settings-budget-status-error = Config Error
+settings-budget-range-cycle = Current Cycle
+settings-budget-range-7d = 7d
+settings-budget-range-30d = 30d
+settings-budget-range-all = All
+settings-budget-config-error-title = budget.json failed to parse (fail-closed)
+settings-budget-reset-clean = Reset to Clean Tracking
+settings-budget-db-error = Could not read budget.db: { $error }
+settings-budget-unpriced-banner = { $count ->
+    [one] 1 paid API call in this range had $0.00 recorded cost (unpriced model).
+   *[other] { $count } paid API calls in this range had $0.00 recorded cost (unpriced models).
+}
+settings-budget-empty-title = Usage tracking and budget limits are not configured yet
+settings-budget-empty-desc = Enable passive token/spend tracking or create a monthly spend cap enforced by pi-plugin-budget.
+settings-budget-set-monthly = Set Monthly Budget…
+settings-budget-enable-tracking = Enable Tracking Only
+settings-budget-period-spend = Recorded paid spend in selected range
+settings-budget-days-left = { $days ->
+    [one] 1d left
+   *[other] { $days }d left
+}
+settings-budget-cycle-scheduled = Scheduled
+settings-budget-cycle-expired = Expired
+settings-budget-sync-btn = Sync…
+settings-budget-window-label = Sliding { $length } window: { $spent } / { $limit }
+settings-budget-tokens-total = Total { $count } tok
+settings-budget-tokens-io = In { $input } · Cache R { $cache_read } / W { $cache_write } · Out { $output }
+settings-budget-cache-hit = Cache hit { $pct }
+settings-budget-calls = { $count ->
+    [one] 1 call
+   *[other] { $count } calls
+}
+settings-budget-calibrated = Calibrated { $delta }
+settings-budget-sub-title = Subscription / OAuth Usage
+settings-budget-sub-excluded = Excluded from paid global cap
+settings-budget-sub-est = Est. equivalent { $amount }
+settings-budget-breakdown-title = Consumption Breakdown
+settings-budget-dim-provider = Provider
+settings-budget-dim-model = Model
+settings-budget-dim-origin = Origin
+settings-budget-dim-daily = Daily
+settings-budget-metric-tokens = Tokens
+settings-budget-no-spend-data = No paid spend events recorded in this time range.
+settings-budget-policy-title = Rules & Policy
+settings-budget-track-usage = Track token & spend usage
+settings-budget-track-usage-desc = Record spend events into budget.db even when the budget gate is disabled.
+settings-budget-enforce-gate = Enforce budget gate
+settings-budget-enforce-gate-desc = Block API turns once a configured cycle or pacing window limit is reached.
+settings-budget-enforce-gate-need-rule = Add a Global or Provider budget rule first to enable enforcement.
+settings-budget-warn-at = Warning threshold
+settings-budget-warn-at-desc = Show warning tick and trigger warn alerts once usage reaches this share of the cap.
+settings-budget-timezone = Cycle timezone
+settings-budget-timezone-desc = IANA timezone used for calendar-month and day-span cycle boundaries.
+settings-budget-unpriced-policy = Unpriced models policy
+settings-budget-unpriced-policy-desc = How pi-plugin-budget reacts when a model lacks pricing metadata.
+settings-budget-unpriced-warn = Warn
+settings-budget-unpriced-ignore = Ignore
+settings-budget-unpriced-block = Block
+settings-budget-add-global = Add Global Rule
+settings-budget-edit-global = Edit Global Rule
+settings-budget-add-provider = Add Provider Rule
+settings-budget-calibration-title = Invoice Calibration & Files
+settings-budget-calibration-sync = Align with billing portal
+settings-budget-calibration-sync-desc = Runs pi -p --no-session "/budget sync …" to append a calibration delta without mutating budget.db directly.
+settings-budget-sync-invoice = Sync to Invoice…
+settings-budget-calibrations-empty = No invoice calibrations recorded yet.
+settings-budget-preview-json = Preview budget.json
+settings-budget-reveal-db = Reveal budget.db
+settings-budget-modal-global-title = Global Budget Rule
+settings-budget-modal-provider-title = Provider Budget Rule
+settings-budget-current-month = Current Month
+settings-budget-field-start = Start Date (YYYY-MM-DD)
+settings-budget-field-end = End Date (YYYY-MM-DD)
+settings-budget-field-limit = Cycle Limit (USD)
+settings-budget-field-autorenew = Auto-renew cycle
+settings-budget-field-autorenew-desc = Automatically roll over to the next month or day span when the cycle ends.
+settings-budget-field-win-length = Sliding Window Length (optional, e.g. 7d / 24h)
+settings-budget-field-win-limit = Sliding Window Limit USD (optional)
+settings-budget-err-provider-id = Provider ID must be non-empty without spaces.
+settings-budget-err-limit = Cycle limit must be a non-negative USD number.
+settings-budget-err-window-limit = Window limit must be a non-negative USD number.
+settings-budget-err-window-pair = Specify both sliding window length and window USD limit, or leave both blank.
+settings-budget-scope-global = Global
+settings-budget-sync-title = Sync Invoice ({ $scope })
+settings-budget-sync-current = Current tracked cycle spend: { $amount }
+settings-budget-sync-actual-label = Actual Billed Amount (USD)
+settings-budget-sync-delta-preview = Calibration adjustment: { $delta }
+settings-budget-syncing = Syncing…
+settings-budget-sync-confirm = Run /budget sync
+settings-budget-synced-notice = Invoice calibration synced via pi.
+settings-budget-reset-notice = Reset budget.json to clean tracking mode.
+settings-pi-not-ready = Pi runtime is not ready for the selected setup yet.

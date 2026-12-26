@@ -130,6 +130,12 @@ pub struct SettingsWindow {
     pub new_skill_editor: Option<tabs::skills::NewSkillEditorState>,
     pub permissions_slot: ConfigLoadSlot<crate::pi_config::permissions::StoredPermissionsConfig>,
     pub session_modes_slot: ConfigLoadSlot<crate::pi_config::modes::AgentModes>,
+    pub budget_slot: ConfigLoadSlot<crate::pi_config::budget::BudgetDashboardSnapshot>,
+    pub budget_range: crate::pi_config::budget::BudgetTimeRange,
+    pub budget_dimension: crate::pi_config::budget::BreakdownDimension,
+    pub budget_metric: tabs::usage_budget::BudgetMetricMode,
+    pub budget_rule_editor: Option<tabs::usage_budget::BudgetRuleEditorState>,
+    pub budget_sync_modal: Option<tabs::usage_budget::BudgetSyncModalState>,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
     pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
     pub git_probing: bool,
@@ -163,6 +169,8 @@ pub struct SettingsWindow {
     _trust_task: Task<()>,
     _permissions_task: Task<()>,
     _modes_task: Task<()>,
+    _budget_task: Task<()>,
+    _budget_sync_task: Task<()>,
     _git_probe_task: Task<()>,
     _git_repos_task: Task<()>,
     _git_identity_task: Task<()>,
@@ -395,6 +403,12 @@ impl SettingsWindow {
             new_skill_editor: None,
             permissions_slot: ConfigLoadSlot::default(),
             session_modes_slot: ConfigLoadSlot::default(),
+            budget_slot: ConfigLoadSlot::default(),
+            budget_range: crate::pi_config::budget::BudgetTimeRange::CurrentCycle,
+            budget_dimension: crate::pi_config::budget::BreakdownDimension::Provider,
+            budget_metric: tabs::usage_budget::BudgetMetricMode::Cost,
+            budget_rule_editor: None,
+            budget_sync_modal: None,
             git_env_cache: None,
             gh_env_cache: None,
             git_probing: false,
@@ -425,6 +439,8 @@ impl SettingsWindow {
             _trust_task: Task::ready(()),
             _permissions_task: Task::ready(()),
             _modes_task: Task::ready(()),
+            _budget_task: Task::ready(()),
+            _budget_sync_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
             _git_repos_task: Task::ready(()),
             _git_identity_task: Task::ready(()),
@@ -466,6 +482,7 @@ impl SettingsWindow {
             SettingsTab::Providers => self.load_custom_providers_async(force, cx),
             SettingsTab::Permissions => self.load_permissions_async(force, cx),
             SettingsTab::Sessions => self.load_session_modes_async(force, cx),
+            SettingsTab::UsageBudget => self.load_budget_async(force, cx),
             SettingsTab::Git => {
                 if force || (self.git_env_cache.is_none() && !self.git_probing) {
                     self.probe_git_and_gh(cx);
@@ -2119,6 +2136,255 @@ impl SettingsWindow {
             .and_then(|res| res.as_ref().err().map(String::as_str))
     }
 
+    pub fn current_budget_config(&self) -> Option<crate::pi_config::budget::BudgetConfig> {
+        self.budget_slot
+            .value
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .and_then(|snap| snap.saved_config.clone())
+    }
+
+    pub fn load_budget_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let range = self.budget_range;
+        let cache_key = dir.as_ref().map(|d| d.join(format!("__range_{range:?}")));
+        if !force && self.budget_slot.dir == cache_key && self.budget_slot.value.is_some() {
+            return;
+        }
+        let token = self.budget_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            match dir {
+                Some(agent_dir) => {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    Ok(crate::pi_config::budget::load_dashboard(
+                        &agent_dir, range, now_ms,
+                    ))
+                }
+                None => Err("no local agent directory available".to_string()),
+            }
+        });
+        self._budget_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.budget_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn save_budget_config_async(
+        &mut self,
+        config: crate::pi_config::budget::BudgetConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let range = self.budget_range;
+        let cache_key = Some(agent_dir.join(format!("__range_{range:?}")));
+        let token = self.budget_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::budget::save_budget_config(&agent_dir, &config)?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            Ok::<_, String>(crate::pi_config::budget::load_dashboard(
+                &agent_dir, range, now_ms,
+            ))
+        });
+        self._budget_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &res {
+                    Ok(_) => {
+                        this.budget_rule_editor = None;
+                    }
+                    Err(err) => {
+                        if let Some(ed) = &mut this.budget_rule_editor {
+                            ed.error = Some(err.clone());
+                        } else {
+                            this.notice = Some((err.clone(), Color::Warning));
+                        }
+                    }
+                }
+                if res.is_ok() {
+                    let _ = this.budget_slot.finish(token, cache_key, res);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn reset_budget_to_clean_tracking_async(&mut self, cx: &mut Context<Self>) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let range = self.budget_range;
+        let cache_key = Some(agent_dir.join(format!("__range_{range:?}")));
+        let token = self.budget_slot.begin(cache_key.clone());
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::budget::reset_budget_to_clean_tracking(&agent_dir)?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            Ok::<_, String>(crate::pi_config::budget::load_dashboard(
+                &agent_dir, range, now_ms,
+            ))
+        });
+        self._budget_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &res {
+                    Ok(_) => {
+                        this.notice = Some((t!("settings-budget-reset-notice"), Color::Success));
+                    }
+                    Err(err) => {
+                        this.notice = Some((err.clone(), Color::Warning));
+                    }
+                }
+                if this.budget_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn open_budget_rule_editor(
+        &mut self,
+        provider: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let existing_cfg = self.current_budget_config();
+        let existing_rule = match (&provider, &existing_cfg) {
+            (None, Some(cfg)) => cfg.global.as_ref(),
+            (Some(p), Some(cfg)) if !p.is_empty() => cfg.providers.get(p),
+            _ => None,
+        };
+        self.budget_rule_editor = Some(tabs::usage_budget::BudgetRuleEditorState::open(
+            provider,
+            existing_rule,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    pub fn save_budget_rule_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.budget_rule_editor else {
+            return;
+        };
+        let original_provider = editor.original_provider.clone();
+        match editor.build_rule(cx) {
+            Ok((provider, rule)) => {
+                let mut next = self.current_budget_config().unwrap_or_default();
+                let had_rules = next.has_rules();
+                match provider {
+                    None => next.global = Some(rule),
+                    Some(id) => {
+                        if let Some(old_id) = original_provider
+                            && old_id != id
+                        {
+                            next.providers.remove(&old_id);
+                        }
+                        next.providers.insert(id, rule);
+                    }
+                }
+                if !had_rules {
+                    next.enabled = true;
+                    next.track_usage = true;
+                }
+                self.save_budget_config_async(next, cx);
+            }
+            Err(err) => {
+                if let Some(ed) = &mut self.budget_rule_editor {
+                    ed.error = Some(err);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn delete_budget_rule(&mut self, provider: Option<String>, cx: &mut Context<Self>) {
+        let Some(mut next) = self.current_budget_config() else {
+            return;
+        };
+        match provider {
+            None => next.global = None,
+            Some(id) => {
+                next.providers.remove(&id);
+            }
+        }
+        if !next.has_rules() {
+            next.enabled = false;
+        }
+        self.save_budget_config_async(next, cx);
+    }
+
+    pub fn open_budget_sync_modal(
+        &mut self,
+        provider: Option<String>,
+        current_effective_usd: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.budget_sync_modal = Some(tabs::usage_budget::BudgetSyncModalState::open(
+            provider,
+            current_effective_usd,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    pub fn run_budget_sync_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(installation) = self.selected_installation(cx) else {
+            if let Some(modal) = &mut self.budget_sync_modal {
+                modal.error = Some(t!("settings-pi-not-ready"));
+            }
+            cx.notify();
+            return;
+        };
+        let (provider, actual_usd) = {
+            let Some(modal) = &self.budget_sync_modal else {
+                return;
+            };
+            let Some(val) = modal.parsed_actual_usd(cx) else {
+                if let Some(m) = &mut self.budget_sync_modal {
+                    m.error = Some(t!("settings-budget-err-limit"));
+                }
+                cx.notify();
+                return;
+            };
+            (modal.scope_provider.clone(), val)
+        };
+        if let Some(modal) = &mut self.budget_sync_modal {
+            modal.running = true;
+            modal.error = None;
+        }
+        cx.notify();
+
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::budget::sync_invoice_via_pi(
+                &installation,
+                provider.as_deref(),
+                actual_usd,
+            )
+        });
+        self._budget_sync_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => {
+                        this.budget_sync_modal = None;
+                        this.notice = Some((t!("settings-budget-synced-notice"), Color::Success));
+                        this.load_budget_async(true, cx);
+                    }
+                    Err(err) => {
+                        if let Some(modal) = &mut this.budget_sync_modal {
+                            modal.running = false;
+                            modal.error = Some(err);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
     pub fn save_session_modes(
         &mut self,
         next: crate::pi_config::modes::AgentModes,
@@ -3041,6 +3307,14 @@ impl Render for SettingsWindow {
             .custom_provider_editor
             .as_ref()
             .map(|editor| tabs::providers::render_custom_provider_modal(editor, cx));
+        let budget_rule_modal = self
+            .budget_rule_editor
+            .as_ref()
+            .map(|editor| tabs::usage_budget::render_rule_editor_modal(editor, cx));
+        let budget_sync_modal = self
+            .budget_sync_modal
+            .as_ref()
+            .map(|modal| tabs::usage_budget::render_sync_modal(modal, cx));
         let preview_overlay = self.preview_modal.as_ref().map(|modal| {
             render_file_preview_modal(
                 modal,
@@ -3103,6 +3377,8 @@ impl Render for SettingsWindow {
             .children(mcp_modal)
             .children(skill_modal)
             .children(custom_provider_modal)
+            .children(budget_rule_modal)
+            .children(budget_sync_modal)
             .children(preview_overlay);
 
         crate::window_frame::decorate(shell, window, cx)

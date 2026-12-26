@@ -14,6 +14,7 @@ pub mod remote_setups_section;
 pub mod sessions;
 pub mod shortcuts;
 pub mod skills;
+pub mod usage_budget;
 
 use gpui::{AnyElement, Context, Window};
 
@@ -42,17 +43,7 @@ pub fn render_tab(
         SettingsTab::Features => features::render(this, window, cx),
         SettingsTab::Mcp => mcp::render(this, window, cx),
         SettingsTab::Skills => skills::render(this, window, cx),
-        SettingsTab::UsageBudget => settings_placeholder_page(
-            tab,
-            "P2",
-            t!("settings-tab-usage-budget"),
-            t!("settings-placeholder-usage-summary"),
-            vec![
-                t!("settings-placeholder-usage-b1"),
-                t!("settings-placeholder-usage-b2"),
-            ],
-            cx,
-        ),
+        SettingsTab::UsageBudget => usage_budget::render(this, window, cx),
         SettingsTab::Projects => settings_placeholder_page(
             tab,
             "P2",
