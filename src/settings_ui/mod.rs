@@ -650,12 +650,11 @@ impl SettingsWindow {
             let _ = this.update(cx, |this, cx| {
                 let loaded_ok = disk_res.is_ok();
                 if this.mcp_slot.finish(token, cache_key.clone(), disk_res) {
-                    if loaded_ok {
-                        if let Some(inst) = installation.clone()
-                            && !tabs::features::is_pi_rs_only_blocked(Some(inst.flavor))
-                        {
-                            this.probe_mcp_live_async(token, cache_key, inst, project, cx);
-                        }
+                    if loaded_ok
+                        && let Some(inst) = installation.clone()
+                        && !tabs::features::is_pi_rs_only_blocked(Some(inst.flavor))
+                    {
+                        this.probe_mcp_live_async(token, cache_key, inst, project, cx);
                     }
                     cx.notify();
                 }

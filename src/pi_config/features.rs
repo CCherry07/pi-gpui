@@ -143,7 +143,7 @@ fn clear_all_features(object: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn workspace_entries<'a>(root: &'a Value) -> Result<&'a [Value], String> {
+fn workspace_entries(root: &Value) -> Result<&[Value], String> {
     match root {
         Value::Array(items) => Ok(items.as_slice()),
         Value::Object(map) => match map.get("workspaces") {
@@ -155,7 +155,7 @@ fn workspace_entries<'a>(root: &'a Value) -> Result<&'a [Value], String> {
     }
 }
 
-fn workspace_entries_mut<'a>(root: &'a mut Value) -> Result<&'a mut Vec<Value>, String> {
+fn workspace_entries_mut(root: &mut Value) -> Result<&mut Vec<Value>, String> {
     match root {
         Value::Array(items) => Ok(items),
         Value::Object(map) => {

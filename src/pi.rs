@@ -212,10 +212,6 @@ impl CancellableChild {
         }
     }
 
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-
     pub fn wait_with_timeout(mut self, timeout: Duration) -> Result<place::Output, String> {
         let deadline = Instant::now() + timeout;
         let status = loop {

@@ -432,14 +432,6 @@ impl ProviderAuthController {
         launch.agent_directory().map(|dir| dir.join("auth.json"))
     }
 
-    fn local_models_json_path(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
-        let launch = Settings::get(cx).launch(&self.setup);
-        if launch.host.is_some() {
-            return None;
-        }
-        launch.agent_directory().map(|dir| dir.join("models.json"))
-    }
-
     fn render_setup_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let settings = Settings::get(cx);

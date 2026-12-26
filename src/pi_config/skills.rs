@@ -368,10 +368,10 @@ fn scan_root(
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-            if (root.allow_root_md && is_md) || (!root.allow_root_md && is_skill_md) {
-                if let Some(entry) = read_skill_entry(&path, &path, root, untrusted) {
-                    out.push(entry);
-                }
+            if ((root.allow_root_md && is_md) || (!root.allow_root_md && is_skill_md))
+                && let Some(entry) = read_skill_entry(&path, &path, root, untrusted)
+            {
+                out.push(entry);
             }
         }
     }
@@ -805,7 +805,7 @@ mod tests {
         assert!(imported.exists());
 
         // Toggle enableSkillCommands
-        assert!(set_enable_skill_commands(&agent_dir, false).unwrap() == false);
+        assert!(!set_enable_skill_commands(&agent_dir, false).unwrap());
         assert!(!load_skills(&agent_dir, Some(&project)).unwrap().enable_skill_commands);
 
         // Refuses trashing path outside managed skill roots

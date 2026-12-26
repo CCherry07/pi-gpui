@@ -186,10 +186,8 @@ fn extract_bearer_env_var(headers: &BTreeMap<String, String>) -> Option<String> 
     let rest = value.trim().strip_prefix("Bearer ")?.trim();
     let var = if let Some(inner) = rest.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
         inner.strip_prefix("env:").unwrap_or(inner)
-    } else if let Some(inner) = rest.strip_prefix('$') {
-        inner
     } else {
-        return None;
+        rest.strip_prefix('$')?
     };
     validate_env_var_name(var).then(|| var.to_string())
 }
