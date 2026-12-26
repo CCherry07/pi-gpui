@@ -88,20 +88,16 @@ pub struct SettingsWindow {
     pub new_setup_agent_dir: Entity<TextInput>,
     pub local_setup_fields: HashMap<String, (Entity<TextInput>, Entity<TextInput>)>,
     pub new_remote_host: Entity<TextInput>,
-    pub remote_setup_fields: HashMap<String, RemoteSetupInputs>,
+    pub remote_setup_fields: HashMap<usize, RemoteSetupInputs>,
     pub providers_controller: Entity<tabs::providers::ProviderAuthController>,
     pub plugin_track: tabs::plugins::PluginTrack,
     pub plugin_fields: HashMap<String, Entity<TextInput>>,
     pub show_update_log: bool,
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
-    pub agent_defaults_cache: Option<(Option<PathBuf>, Result<crate::pi_config::defaults::AgentDefaults, String>)>,
-    pub permissions_cache: Option<(
-        Option<PathBuf>,
-        Result<crate::pi_config::permissions::StoredPermissionsConfig, String>,
-    )>,
-    pub session_modes_cache:
-        Option<(Option<PathBuf>, Result<crate::pi_config::modes::AgentModes, String>)>,
+    pub agent_defaults_slot: ConfigLoadSlot<crate::pi_config::defaults::AgentDefaults>,
+    pub permissions_slot: ConfigLoadSlot<crate::pi_config::permissions::StoredPermissionsConfig>,
+    pub session_modes_slot: ConfigLoadSlot<crate::pi_config::modes::AgentModes>,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
     pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
     pub git_probing: bool,
@@ -121,6 +117,9 @@ pub struct SettingsWindow {
     focus_handle: FocusHandle,
     _highlight_task: Task<()>,
     _editors_task: Task<()>,
+    _defaults_task: Task<()>,
+    _permissions_task: Task<()>,
+    _modes_task: Task<()>,
     _git_probe_task: Task<()>,
     _git_repos_task: Task<()>,
     _git_identity_task: Task<()>,
@@ -214,10 +213,27 @@ impl SettingsWindow {
             }),
             cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
             cx.observe_global::<crate::ui::Theme>(|_, cx| cx.notify()),
-            cx.observe(&runtime, |_, _, cx| cx.notify()),
+            cx.observe(&runtime, |this, _, cx| {
+                if this.active_tab == SettingsTab::Git {
+                    this.scan_workspace_repos(false, cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&search_input, |_, _, cx| cx.notify()),
             cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
         ];
+        // Persist bounds and refocus main window on native OS window close (e.g. macOS red button).
+        let weak_self = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let tab = weak_self
+                .upgrade()
+                .map(|entity| entity.read(cx).active_tab)
+                .unwrap_or_default();
+            let size = window.window_bounds().get_bounds().size;
+            AppBridge::save_window_state(f32::from(size.width), f32::from(size.height), tab, cx);
+            AppBridge::dispatch(crate::app_bridge::HubCommand::FocusMainWindow, cx);
+            true
+        });
         if let Some(plugins) = runtime.read(cx).plugins.as_ref().and_then(|w| w.upgrade()) {
             subscriptions.push(cx.observe(&plugins, |_, _, cx| cx.notify()));
         }
@@ -257,9 +273,9 @@ impl SettingsWindow {
             show_update_log: false,
             show_rpc_log: false,
             installed_editors: Vec::new(),
-            agent_defaults_cache: None,
-            permissions_cache: None,
-            session_modes_cache: None,
+            agent_defaults_slot: ConfigLoadSlot::default(),
+            permissions_slot: ConfigLoadSlot::default(),
+            session_modes_slot: ConfigLoadSlot::default(),
             git_env_cache: None,
             gh_env_cache: None,
             git_probing: false,
@@ -276,6 +292,9 @@ impl SettingsWindow {
             focus_handle,
             _highlight_task: Task::ready(()),
             _editors_task: editors_task,
+            _defaults_task: Task::ready(()),
+            _permissions_task: Task::ready(()),
+            _modes_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
             _git_repos_task: Task::ready(()),
             _git_identity_task: Task::ready(()),
@@ -284,7 +303,23 @@ impl SettingsWindow {
         if let Some(key) = focus_key {
             this.pulse_highlight(key, cx);
         }
+        this.refresh_tab_data(cx);
         this
+    }
+
+    pub fn refresh_tab_data(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab {
+            SettingsTab::Composer => self.load_agent_defaults_async(false, cx),
+            SettingsTab::Permissions => self.load_permissions_async(false, cx),
+            SettingsTab::Sessions => self.load_session_modes_async(false, cx),
+            SettingsTab::Git => {
+                if self.git_env_cache.is_none() && !self.git_probing {
+                    self.probe_git_and_gh(cx);
+                }
+                self.scan_workspace_repos(false, cx);
+            }
+            _ => {}
+        }
     }
 
     pub fn commit_font_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
@@ -423,89 +458,157 @@ impl SettingsWindow {
         }
     }
 
-    pub fn ensure_agent_defaults_loaded(&mut self, cx: &mut Context<Self>) {
+    pub fn load_agent_defaults_async(&mut self, force: bool, cx: &mut Context<Self>) {
         let dir = self.selected_agent_dir(cx);
-        let already = self
-            .agent_defaults_cache
-            .as_ref()
-            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
-        if already {
+        if !force && self.agent_defaults_slot.dir == dir && self.agent_defaults_slot.value.is_some()
+        {
             return;
         }
-        let loaded = match &dir {
-            Some(path) => crate::pi_config::defaults::load(path),
-            None => Ok(crate::pi_config::defaults::AgentDefaults::default()),
-        };
-        self.agent_defaults_cache = Some((dir, loaded));
+        let token = self.agent_defaults_slot.begin(dir.clone());
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            match &task_dir {
+                Some(path) => crate::pi_config::defaults::load(path),
+                None => Ok(crate::pi_config::defaults::AgentDefaults::default()),
+            }
+        });
+        self._defaults_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.agent_defaults_slot.finish(token, dir, result) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
-    pub fn apply_agent_defaults_result(
+    pub fn set_agent_thinking_level(&mut self, level: Option<String>, cx: &mut Context<Self>) {
+        let Some(dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let token = self.agent_defaults_slot.begin(Some(dir.clone()));
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::defaults::set_thinking_level(&task_dir, level.as_deref())
+        });
+        self._defaults_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.needs_reload_banner = true;
+                } else if let Err(err) = &result {
+                    this.notice = Some((err.clone(), Color::Warning));
+                }
+                if this.agent_defaults_slot.finish(token, Some(dir), result) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn set_agent_default_model(
         &mut self,
-        result: Result<crate::pi_config::defaults::AgentDefaults, String>,
+        target: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        let dir = self.selected_agent_dir(cx);
-        if result.is_ok() {
-            self.needs_reload_banner = true;
-        }
-        self.agent_defaults_cache = Some((dir, result));
-        cx.notify();
+        let Some(dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let token = self.agent_defaults_slot.begin(Some(dir.clone()));
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            let pair = target.as_ref().map(|(p, m)| (p.as_str(), m.as_str()));
+            crate::pi_config::defaults::set_default_model(&task_dir, pair)
+        });
+        self._defaults_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.needs_reload_banner = true;
+                } else if let Err(err) = &result {
+                    this.notice = Some((err.clone(), Color::Warning));
+                }
+                if this.agent_defaults_slot.finish(token, Some(dir), result) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
     pub fn agent_defaults_ok(&self) -> Option<&crate::pi_config::defaults::AgentDefaults> {
-        self.agent_defaults_cache
+        self.agent_defaults_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().ok())
+            .and_then(|res| res.as_ref().ok())
     }
 
     pub fn agent_defaults_err(&self) -> Option<&str> {
-        self.agent_defaults_cache
+        self.agent_defaults_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+            .and_then(|res| res.as_ref().err().map(String::as_str))
     }
 
-    pub fn ensure_permissions_loaded(&mut self, cx: &mut Context<Self>) {
+    pub fn load_permissions_async(&mut self, force: bool, cx: &mut Context<Self>) {
         let dir = self.selected_agent_dir(cx);
-        let already = self
-            .permissions_cache
-            .as_ref()
-            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
-        if already {
+        if !force && self.permissions_slot.dir == dir && self.permissions_slot.value.is_some() {
             return;
         }
-        let loaded = match &dir {
-            Some(path) => crate::pi_config::permissions::load(path),
-            None => Ok(crate::pi_config::permissions::StoredPermissionsConfig::default()),
-        };
-        self.permissions_cache = Some((dir, loaded));
+        let token = self.permissions_slot.begin(dir.clone());
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            match &task_dir {
+                Some(path) => crate::pi_config::permissions::load(path),
+                None => Ok(crate::pi_config::permissions::StoredPermissionsConfig::default()),
+            }
+        });
+        self._permissions_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.permissions_slot.finish(token, dir, result) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
-    pub fn apply_permissions_result(
-        &mut self,
-        result: Result<crate::pi_config::permissions::StoredPermissionsConfig, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let dir = self.selected_agent_dir(cx);
-        match &result {
-            Ok(_) => self.needs_reload_banner = true,
-            Err(err) => self.notice = Some((err.clone(), Color::Warning)),
-        }
-        self.permissions_cache = Some((dir, result));
-        cx.notify();
+    pub fn set_default_permission_mode(&mut self, mode: Option<String>, cx: &mut Context<Self>) {
+        let Some(dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let token = self.permissions_slot.begin(Some(dir.clone()));
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            crate::pi_config::permissions::set_default_mode(&task_dir, mode.as_deref())
+        });
+        self._permissions_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match &result {
+                    Ok(_) => this.needs_reload_banner = true,
+                    Err(err) => this.notice = Some((err.clone(), Color::Warning)),
+                }
+                if this.permissions_slot.finish(token, Some(dir), result) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
     pub fn permissions_ok(
         &self,
     ) -> Option<&crate::pi_config::permissions::StoredPermissionsConfig> {
-        self.permissions_cache
+        self.permissions_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().ok())
+            .and_then(|res| res.as_ref().ok())
     }
 
     pub fn permissions_err(&self) -> Option<&str> {
-        self.permissions_cache
+        self.permissions_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+            .and_then(|res| res.as_ref().err().map(String::as_str))
     }
 
     pub fn submit_permission_rule(&mut self, cx: &mut Context<Self>) {
@@ -530,6 +633,7 @@ impl SettingsWindow {
         rule: &str,
         cx: &mut Context<Self>,
     ) {
+        let settings = Settings::get(cx).clone();
         let mut live_sent = false;
         if let Some(chat) = self
             .runtime
@@ -540,7 +644,13 @@ impl SettingsWindow {
         {
             let can_rpc = {
                 let view = chat.read(cx);
-                view.is_ready() && view.supports_permissions()
+                view.is_ready()
+                    && view.supports_permissions()
+                    && tabs::permissions::live_chat_matches_selected_setup(
+                        view.workspace_path(),
+                        &self.selected_setup,
+                        &settings,
+                    )
             };
             if can_rpc {
                 let res = chat.update(cx, |c, cx| c.apply_permission_rule(add, bucket, rule, cx));
@@ -548,52 +658,79 @@ impl SettingsWindow {
                     self.notice = Some((err, Color::Warning));
                 } else {
                     live_sent = true;
+                    chat.update(cx, |c, cx| c.refresh_permission_rules(cx));
                 }
             }
         }
+        if live_sent {
+            // Live RPC with `persist: true` owns the disk update; avoid a concurrent double-write race.
+            self.load_permissions_async(true, cx);
+            cx.notify();
+            return;
+        }
         if let Some(dir) = self.selected_agent_dir(cx) {
-            let res = if add {
-                crate::pi_config::permissions::add_rule(&dir, bucket, rule)
-            } else {
-                crate::pi_config::permissions::remove_rule(&dir, bucket, rule)
-            };
-            if res.is_ok() && !live_sent {
-                self.needs_reload_banner = true;
-            }
-            if let Err(err) = &res {
-                self.notice = Some((err.clone(), Color::Warning));
-            }
-            self.permissions_cache = Some((Some(dir), res));
+            let token = self.permissions_slot.begin(Some(dir.clone()));
+            let task_dir = dir.clone();
+            let rule_owned = rule.to_string();
+            let bg = cx.background_spawn(async move {
+                if add {
+                    crate::pi_config::permissions::add_rule(&task_dir, bucket, &rule_owned)
+                } else {
+                    crate::pi_config::permissions::remove_rule(&task_dir, bucket, &rule_owned)
+                }
+            });
+            self._permissions_task = cx.spawn(async move |this, cx| {
+                let res = bg.await;
+                let _ = this.update(cx, |this, cx| {
+                    match &res {
+                        Ok(_) => this.needs_reload_banner = true,
+                        Err(err) => this.notice = Some((err.clone(), Color::Warning)),
+                    }
+                    if this.permissions_slot.finish(token, Some(dir), res) {
+                        cx.notify();
+                    }
+                });
+            });
         }
         cx.notify();
     }
 
-    pub fn ensure_session_modes_loaded(&mut self, cx: &mut Context<Self>) {
+    pub fn load_session_modes_async(&mut self, force: bool, cx: &mut Context<Self>) {
         let dir = self.selected_agent_dir(cx);
-        let already = self
-            .session_modes_cache
-            .as_ref()
-            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
-        if already {
+        if !force && self.session_modes_slot.dir == dir && self.session_modes_slot.value.is_some()
+        {
             return;
         }
-        let loaded = match &dir {
-            Some(path) => crate::pi_config::modes::load(path),
-            None => Ok(crate::pi_config::modes::AgentModes::default()),
-        };
-        self.session_modes_cache = Some((dir, loaded));
+        let token = self.session_modes_slot.begin(dir.clone());
+        let task_dir = dir.clone();
+        let bg = cx.background_spawn(async move {
+            match &task_dir {
+                Some(path) => crate::pi_config::modes::load(path),
+                None => Ok(crate::pi_config::modes::AgentModes::default()),
+            }
+        });
+        self._modes_task = cx.spawn(async move |this, cx| {
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session_modes_slot.finish(token, dir, result) {
+                    cx.notify();
+                }
+            });
+        });
     }
 
     pub fn session_modes_ok(&self) -> Option<&crate::pi_config::modes::AgentModes> {
-        self.session_modes_cache
+        self.session_modes_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().ok())
+            .and_then(|res| res.as_ref().ok())
     }
 
     pub fn session_modes_err(&self) -> Option<&str> {
-        self.session_modes_cache
+        self.session_modes_slot
+            .value
             .as_ref()
-            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+            .and_then(|res| res.as_ref().err().map(String::as_str))
     }
 
     pub fn save_session_modes(
@@ -601,6 +738,7 @@ impl SettingsWindow {
         next: crate::pi_config::modes::AgentModes,
         cx: &mut Context<Self>,
     ) {
+        let settings = Settings::get(cx).clone();
         let mut live_sent = false;
         if let Some(chat) = self
             .runtime
@@ -608,22 +746,41 @@ impl SettingsWindow {
             .active_chat
             .as_ref()
             .and_then(|w| w.upgrade())
-            && chat.read(cx).is_ready()
         {
-            match chat.update(cx, |c, cx| c.apply_session_mode(&next, cx)) {
-                Ok(()) => live_sent = true,
-                Err(err) => self.notice = Some((err, Color::Warning)),
+            let matches_setup = {
+                let view = chat.read(cx);
+                view.is_ready()
+                    && tabs::permissions::live_chat_matches_selected_setup(
+                        view.workspace_path(),
+                        &self.selected_setup,
+                        &settings,
+                    )
+            };
+            if matches_setup {
+                match chat.update(cx, |c, cx| c.apply_session_mode(&next, cx)) {
+                    Ok(()) => live_sent = true,
+                    Err(err) => self.notice = Some((err, Color::Warning)),
+                }
             }
         }
         if let Some(dir) = self.selected_agent_dir(cx) {
-            let res = crate::pi_config::modes::save(&dir, &next);
-            if res.is_ok() && !live_sent {
-                self.needs_reload_banner = true;
-            }
-            if let Err(err) = &res {
-                self.notice = Some((err.clone(), Color::Warning));
-            }
-            self.session_modes_cache = Some((Some(dir), res));
+            let token = self.session_modes_slot.begin(Some(dir.clone()));
+            let task_dir = dir.clone();
+            let bg = cx.background_spawn(async move { crate::pi_config::modes::save(&task_dir, &next) });
+            self._modes_task = cx.spawn(async move |this, cx| {
+                let res = bg.await;
+                let _ = this.update(cx, |this, cx| {
+                    if res.is_ok() && !live_sent {
+                        this.needs_reload_banner = true;
+                    }
+                    if let Err(err) = &res {
+                        this.notice = Some((err.clone(), Color::Warning));
+                    }
+                    if this.session_modes_slot.finish(token, Some(dir), res) {
+                        cx.notify();
+                    }
+                });
+            });
         }
         cx.notify();
     }
@@ -842,11 +999,10 @@ impl SettingsWindow {
         setups: &[crate::setups::PiSetup],
         cx: &mut Context<Self>,
     ) {
-        let names: Vec<String> = setups.iter().map(|s| s.name.to_string()).collect();
-        self.remote_setup_fields.retain(|k, _| names.contains(k));
-        for setup in setups {
-            let key = setup.name.to_string();
-            self.remote_setup_fields.entry(key).or_insert_with(|| {
+        let len = setups.len();
+        self.remote_setup_fields.retain(|&idx, _| idx < len);
+        for (idx, setup) in setups.iter().enumerate() {
+            self.remote_setup_fields.entry(idx).or_insert_with(|| {
                 let name = cx.new(|cx| {
                     let mut i = TextInput::single_line(t!("setups-field-name"), cx);
                     i.set_text(setup.name.to_string(), cx);
@@ -881,8 +1037,8 @@ impl SettingsWindow {
         }
     }
 
-    pub fn commit_remote_setup_fields(&mut self, original_name: &str, cx: &mut Context<Self>) {
-        let Some(fields) = self.remote_setup_fields.get(original_name) else {
+    pub fn commit_remote_setup_fields(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(fields) = self.remote_setup_fields.get(&index) else {
             return;
         };
         let name = fields.name.read(cx).text().to_string();
@@ -890,10 +1046,10 @@ impl SettingsWindow {
         let agent_dir = fields.agent_dir.read(cx).text().to_string();
         let executable = fields.executable.read(cx).text().to_string();
         let settings = Settings::get(cx).clone();
-        match tabs::remote_setups_section::apply_remote_setup_edit(
+        match tabs::remote_setups_section::apply_remote_setup_edit_at(
             &settings.remote_setups,
             &settings.pi_setups,
-            original_name,
+            index,
             tabs::remote_setups_section::RemoteSetupPatch {
                 name: &name,
                 host: &host,
@@ -961,6 +1117,7 @@ impl SettingsWindow {
         } else {
             self.highlight_section = None;
         }
+        self.refresh_tab_data(cx);
         cx.notify();
     }
 
@@ -1042,6 +1199,10 @@ impl SettingsWindow {
     }
 
     fn focus_search(&mut self, _: &FocusSettingsSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.preview_modal {
+            modal.view.update(cx, |view, cx| view.trigger_find(window, cx));
+            return;
+        }
         let focus = self.search_input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -1089,6 +1250,7 @@ impl SettingsWindow {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected_setup = key.clone();
+                            this.refresh_tab_data(cx);
                             cx.notify();
                         }))
                 }))
@@ -1518,5 +1680,46 @@ impl Render for SettingsWindow {
             .children(preview_overlay);
 
         crate::window_frame::decorate(shell, window, cx)
+    }
+}
+
+/// Generation-guarded slot for asynchronous background `pi_config` loads/writes.
+#[derive(Debug, Default)]
+pub struct ConfigLoadSlot<T> {
+    pub generation: u64,
+    pub dir: Option<PathBuf>,
+    pub value: Option<Result<T, String>>,
+}
+
+impl<T> ConfigLoadSlot<T> {
+    pub fn begin(&mut self, dir: Option<PathBuf>) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.dir = dir;
+        self.generation
+    }
+
+    pub fn finish(&mut self, generation: u64, dir: Option<PathBuf>, result: Result<T, String>) -> bool {
+        if generation != self.generation || self.dir != dir {
+            return false;
+        }
+        self.value = Some(result);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn async_config_generation_guard_drops_stale_results() {
+        let mut slot = ConfigLoadSlot::<String>::default();
+        let g1 = slot.begin(Some(PathBuf::from("/a")));
+        let g2 = slot.begin(Some(PathBuf::from("/b")));
+        assert!(g2 > g1);
+        assert!(!slot.finish(g1, Some(PathBuf::from("/a")), Ok("stale".into())));
+        assert!(slot.value.is_none());
+        assert!(slot.finish(g2, Some(PathBuf::from("/b")), Ok("fresh".into())));
+        assert_eq!(slot.value.as_ref().and_then(|r| r.as_ref().ok()).map(String::as_str), Some("fresh"));
     }
 }

@@ -391,6 +391,7 @@ pub struct FileView {
     shown: bool,
     preview: bool,
     wrap: bool,
+    wrap_overridden: bool,
     /// Sideways scrolling of the text while lines do not wrap.
     h_scroll: ScrollHandle,
     /// Widths measured in the buffer font, kept until the text or the font changes.
@@ -420,7 +421,13 @@ impl FileView {
                 this.rehighlight(cx);
                 cx.notify();
             }),
-            cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::settings::Settings>(|this, cx| {
+                let desired_wrap = crate::settings::Settings::get(cx).diff_wrap_lines;
+                if !this.wrap_overridden && this.wrap != desired_wrap {
+                    this.apply_wrap(desired_wrap, cx);
+                }
+                cx.notify();
+            }),
             cx.on_release(|this, cx| {
                 if let State::Image { frame, .. } = &this.state {
                     let frame = frame.clone();
@@ -449,7 +456,8 @@ impl FileView {
             scroll_to_target: false,
             shown: false,
             preview,
-            wrap: true,
+            wrap: crate::settings::Settings::get(cx).diff_wrap_lines,
+            wrap_overridden: false,
             h_scroll: ScrollHandle::new(),
             text_widths: None,
             markdown_nodes: Vec::new(),
@@ -780,6 +788,11 @@ impl FileView {
     }
 
     fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        self.wrap_overridden = true;
+        self.apply_wrap(wrap, cx);
+    }
+
+    fn apply_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
         if self.wrap == wrap {
             return;
         }
@@ -792,6 +805,10 @@ impl FileView {
             offset_in_item: px(0.),
         });
         cx.notify();
+    }
+
+    pub fn trigger_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(&FindInSession, window, cx);
     }
 
     /// The width of the line numbers and of the widest row in the buffer font.
@@ -951,6 +968,10 @@ impl FileView {
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if close_find_should_propagate(self.find.is_some()) {
+            cx.propagate();
+            return;
+        }
         if self.find.take().is_some() {
             self.selection
                 .update(cx, |selection, cx| selection.set_find(None, cx));
@@ -1474,16 +1495,22 @@ impl FileView {
                 let gutter_digits = gutter_digits(self.text_rows.line_count);
                 // Padding, numbers and the gap before the text.
                 let gutter_width = px(ROW_PADDING + GUTTER_GAP) + widths.gutter;
+                let tab_width = settings.editor_tab_width;
                 let lines = list(
                     self.list.clone(),
                     cx.processor(move |this, index: usize, _, _| {
                         let line = this.text_rows.rows.get(index).cloned().unwrap_or_default();
                         let spans = this.text_rows.spans.get(index).cloned().unwrap_or_default();
-                        let text = if line.is_empty() {
-                            SharedString::new_static(" ")
-                        } else {
-                            line
-                        };
+                        let (text, spans): (SharedString, Vec<(Range<usize>, SpanStyle)>) =
+                            if line.is_empty() {
+                                (SharedString::new_static(" "), spans)
+                            } else if line.contains('\t') {
+                                let (expanded, remapped) =
+                                    expand_tabs_with_spans(&line, &spans, tab_width);
+                                (expanded.into(), remapped)
+                            } else {
+                                (line, spans)
+                            };
                         let text = SelectableText::new(
                             row_key(this.generation, index),
                             text,
@@ -2105,6 +2132,47 @@ fn has_url_scheme(source: &str) -> bool {
     scheme
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || "+.-_".contains(character))
+}
+
+pub(crate) fn close_find_should_propagate(find_open: bool) -> bool {
+    !find_open
+}
+
+pub(crate) fn expand_tabs_with_spans<S: Clone>(
+    text: &str,
+    spans: &[(Range<usize>, S)],
+    tab_width: u8,
+) -> (String, Vec<(Range<usize>, S)>) {
+    let spaces = tab_width.clamp(1, 16) as usize;
+    if !text.contains('\t') {
+        return (text.to_string(), spans.to_vec());
+    }
+    let mut out = String::with_capacity(text.len() + spaces * 4);
+    let mut map = vec![0usize; text.len() + 1];
+    for (idx, ch) in text.char_indices() {
+        map[idx] = out.len();
+        if ch == '\t' {
+            for _ in 0..spaces {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+        let next_old = idx + ch.len_utf8();
+        for slot in &mut map[idx + 1..=next_old] {
+            *slot = out.len();
+        }
+    }
+    map[text.len()] = out.len();
+    let remapped = spans
+        .iter()
+        .filter_map(|(range, color)| {
+            let start = *map.get(range.start)?;
+            let end = *map.get(range.end)?;
+            (start < end).then(|| (start..end, color.clone()))
+        })
+        .collect();
+    (out, remapped)
 }
 
 /// The rows of the text view as byte ranges of `text`: a line without its
@@ -2904,5 +2972,26 @@ mod tests {
                 .iter()
                 .all(|(range, _)| range.end <= "// note".len())
         );
+    }
+
+    #[test]
+    fn close_find_propagates_when_find_bar_is_closed() {
+        assert!(!close_find_should_propagate(true));
+        assert!(close_find_should_propagate(false));
+    }
+
+    #[test]
+    fn expand_tabs_remaps_spans_and_respects_tab_width() {
+        let color = gpui::hsla(0.5, 0.5, 0.5, 1.0);
+        let text = "\tlet\tx";
+        // Span covering "let" at bytes 1..4 and "x" at bytes 5..6
+        let spans = vec![(1..4, color), (5..6, color)];
+        let (expanded2, remapped2) = expand_tabs_with_spans(text, &spans, 2);
+        assert_eq!(expanded2, "  let  x");
+        assert_eq!(remapped2, vec![(2..5, color), (7..8, color)]);
+
+        let (expanded8, remapped8) = expand_tabs_with_spans(text, &spans, 8);
+        assert_eq!(expanded8, "        let        x");
+        assert_eq!(remapped8, vec![(8..11, color), (19..20, color)]);
     }
 }

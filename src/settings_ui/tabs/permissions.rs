@@ -4,9 +4,8 @@
 use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::chat::permissions::PermissionMode;
-use crate::pi_config::permissions::{
-    self, PermissionRuleBucket, PermissionRuleSet, StoredPermissionsConfig,
-};
+use crate::pi_config::permissions::{PermissionRuleBucket, PermissionRuleSet, StoredPermissionsConfig};
+use crate::settings::Settings;
 use crate::settings_ui::SettingsWindow;
 use crate::settings_ui::components::settings_section;
 use crate::ui::prelude::*;
@@ -17,6 +16,24 @@ const QUICK_RULE_PRESETS: &[(PermissionRuleBucket, &str)] = &[
     (PermissionRuleBucket::Ask, "Write(.env*)"),
     (PermissionRuleBucket::Allow, "Bash(git status)"),
 ];
+
+/// Returns true only when `chat_workspace` is a local workspace owned by `selected_setup`.
+pub fn live_chat_matches_selected_setup(
+    chat_workspace: &std::path::Path,
+    selected_setup: &crate::setups::SetupKey,
+    settings: &Settings,
+) -> bool {
+    !crate::remote_path::is_remote(chat_workspace)
+        && settings.setup_key(chat_workspace) == *selected_setup
+}
+
+/// Prefers the live connected session's rules (even when empty!) over stored disk rules.
+pub fn effective_rules(
+    live: Option<&PermissionRuleSet>,
+    stored: &PermissionRuleSet,
+) -> PermissionRuleSet {
+    live.cloned().unwrap_or_else(|| stored.clone())
+}
 
 /// Validates and trims a declarative permission rule entered by the user.
 pub fn normalize_rule_input(raw: &str) -> Result<String, String> {
@@ -32,8 +49,8 @@ pub fn render(
     _window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
-    this.ensure_permissions_loaded(cx);
     let colors = cx.theme().colors.clone();
+    let settings = Settings::get(cx).clone();
     let agent_dir = this.selected_agent_dir(cx);
     let stored = this
         .permissions_ok()
@@ -46,7 +63,14 @@ pub fn render(
         .read(cx)
         .active_chat
         .as_ref()
-        .and_then(|weak| weak.upgrade());
+        .and_then(|weak| weak.upgrade())
+        .filter(|chat| {
+            live_chat_matches_selected_setup(
+                chat.read(cx).workspace_path(),
+                &this.selected_setup,
+                &settings,
+            )
+        });
     let live_info = active_chat.as_ref().map(|chat| {
         let view = chat.read(cx);
         (
@@ -99,7 +123,6 @@ pub fn render(
     let global_mode_grid = v_flex().w_full().gap(px(8.)).children(
         PermissionMode::POPOVER_ORDER.into_iter().map(|mode| {
             let selected = current_default_mode == Some(mode);
-            let dir = agent_dir.clone();
             let tint = mode.tint(&colors);
             h_flex()
                 .id(ElementId::Name(
@@ -124,11 +147,7 @@ pub fn render(
                 .cursor_pointer()
                 .hover(|s| s.bg(colors.element_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(dir) = dir.clone() else {
-                        return;
-                    };
-                    let res = permissions::set_default_mode(&dir, Some(mode.as_wire()));
-                    this.apply_permissions_result(res, cx);
+                    this.set_default_permission_mode(Some(mode.as_wire().to_string()), cx);
                 }))
                 .child(
                     div()
@@ -192,17 +211,12 @@ pub fn render(
             .color(Color::Muted),
         )
         .when(stored.default_mode.is_some(), |bar| {
-            let dir = agent_dir.clone();
             bar.child(
                 Button::new("perm-default-clear", t!("settings-pi-default-clear"))
                     .size(ButtonSize::Compact)
                     .style(ButtonStyle::Subtle)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(dir) = dir.clone() else {
-                            return;
-                        };
-                        let res = permissions::set_default_mode(&dir, None);
-                        this.apply_permissions_result(res, cx);
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_default_permission_mode(None, cx);
                     })),
             )
         });
@@ -324,22 +338,13 @@ pub fn render(
     };
 
     // 3. Declarative Rules (`Deny > Ask > Allow`)
-    let live_ready_chat = active_chat
+    let live_rules_opt = active_chat
         .as_ref()
         .zip(live_info.as_ref())
         .filter(|(_, (ready, supports, _, _, _, _))| *ready && *supports)
-        .map(|(chat, (_, _, _, rules, _, _))| (chat.clone(), rules.clone()));
+        .map(|(_, (_, _, _, rules, _, _))| rules);
 
-    let displayed_rules: PermissionRuleSet = match &live_ready_chat {
-        Some((_, live_rules))
-            if !live_rules.deny.is_empty()
-                || !live_rules.ask.is_empty()
-                || !live_rules.allow.is_empty() =>
-        {
-            live_rules.clone()
-        }
-        _ => stored.rules.clone(),
-    };
+    let displayed_rules: PermissionRuleSet = effective_rules(live_rules_opt, &stored.rules);
 
     let bucket_selector = {
         use gpuicn::toggle_group::{ToggleGroup, ToggleGroupItem};
@@ -546,5 +551,47 @@ mod tests {
         );
         assert!(normalize_rule_input("").is_err());
         assert!(normalize_rule_input("   \t\n  ").is_err());
+    }
+
+    #[test]
+    fn live_chat_gating_rejects_remote_and_mismatched_setups() {
+        let mut settings = crate::settings::Settings::default();
+        settings.pi_setups.push(crate::setups::PiSetup {
+            name: "work".into(),
+            projects: vec![std::path::PathBuf::from("/tmp/work-repo")],
+            ..crate::setups::PiSetup::default()
+        });
+        assert!(live_chat_matches_selected_setup(
+            std::path::Path::new("/tmp/default-repo"),
+            &None,
+            &settings,
+        ));
+        assert!(!live_chat_matches_selected_setup(
+            std::path::Path::new("/tmp/work-repo"),
+            &None,
+            &settings,
+        ));
+        assert!(live_chat_matches_selected_setup(
+            std::path::Path::new("/tmp/work-repo"),
+            &Some("work".into()),
+            &settings,
+        ));
+        assert!(!live_chat_matches_selected_setup(
+            std::path::Path::new("/ssh:devbox:/srv/app"),
+            &None,
+            &settings,
+        ));
+    }
+
+    #[test]
+    fn effective_rules_keep_empty_live_set_over_stale_stored() {
+        let stored = PermissionRuleSet {
+            deny: vec!["Bash(rm -rf *)".into()],
+            ask: Vec::new(),
+            allow: Vec::new(),
+        };
+        let empty_live = PermissionRuleSet::default();
+        assert_eq!(effective_rules(Some(&empty_live), &stored), empty_live);
+        assert_eq!(effective_rules(None, &stored), stored);
     }
 }

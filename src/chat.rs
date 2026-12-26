@@ -190,7 +190,11 @@ impl RpcPayloadLog {
         }
         let mut rendered = value.to_string();
         if rendered.len() > 4096 {
-            rendered.truncate(4096);
+            let mut end = 4096;
+            while end > 0 && !rendered.is_char_boundary(end) {
+                end -= 1;
+            }
+            rendered.truncate(end);
             rendered.push('…');
         }
         if let Ok(mut guard) = GLOBAL_RPC_LOG.write() {
@@ -208,6 +212,31 @@ impl RpcPayloadLog {
     pub fn clear_global() {
         if let Ok(mut guard) = GLOBAL_RPC_LOG.write() {
             guard.clear();
+        }
+    }
+}
+
+pub(crate) fn should_send_desktop_notification(
+    enabled: bool,
+    is_main_role: bool,
+    main_window_active: bool,
+    is_active_chat: bool,
+) -> bool {
+    enabled && is_main_role && !(main_window_active && is_active_chat)
+}
+
+pub(crate) fn apply_with_rollback<T: Clone, E>(
+    slot: &mut T,
+    next: T,
+    send: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let previous = slot.clone();
+    *slot = next;
+    match send() {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            *slot = previous;
+            Err(err)
         }
     }
 }
@@ -2095,6 +2124,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let wire = mode.as_wire();
+        let prev_mode = self.permission_mode.clone();
+        let prev_plan_ready = self.plan_ready;
         self.permission_mode = Some(wire.to_string());
         if mode != permissions::PermissionMode::Plan {
             self.plan_ready = false;
@@ -2105,6 +2136,10 @@ impl ChatView {
                 "mode": wire,
             }))
             .map(drop);
+        if result.is_err() {
+            self.permission_mode = prev_mode;
+            self.plan_ready = prev_plan_ready;
+        }
         cx.notify();
         result
     }
@@ -2130,7 +2165,6 @@ impl ChatView {
             .send(json!({
                 "type": cmd_type,
                 "bucket": bucket.key(),
-                "action": bucket.key(),
                 "rule": rule,
                 "persist": true,
             }))
@@ -2171,25 +2205,32 @@ impl ChatView {
         modes: &crate::pi_config::modes::AgentModes,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let prev = self.session_modes.clone();
         self.session_modes = modes.clone();
-        self.send(json!({
-            "type": "set_steering_mode",
-            "mode": modes.steering_mode.as_wire(),
-        }))?;
-        self.send(json!({
-            "type": "set_follow_up_mode",
-            "mode": modes.follow_up_mode.as_wire(),
-        }))?;
-        self.send(json!({
-            "type": "set_auto_compaction",
-            "enabled": modes.compaction_enabled,
-        }))?;
-        self.send(json!({
-            "type": "set_auto_retry",
-            "enabled": modes.retry_enabled,
-        }))?;
+        let outcome = (|| -> Result<(), String> {
+            self.send(json!({
+                "type": "set_steering_mode",
+                "mode": modes.steering_mode.as_wire(),
+            }))?;
+            self.send(json!({
+                "type": "set_follow_up_mode",
+                "mode": modes.follow_up_mode.as_wire(),
+            }))?;
+            self.send(json!({
+                "type": "set_auto_compaction",
+                "enabled": modes.compaction_enabled,
+            }))?;
+            self.send(json!({
+                "type": "set_auto_retry",
+                "enabled": modes.retry_enabled,
+            }))?;
+            Ok(())
+        })();
+        if outcome.is_err() {
+            self.session_modes = prev;
+        }
         cx.notify();
-        Ok(())
+        outcome
     }
 
     pub fn available_models_snapshot(&self) -> Vec<(String, String, String)> {
@@ -2773,13 +2814,21 @@ impl ChatView {
                 let aborted = record["aborted"].as_bool() == Some(true);
                 if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
-                } else if self.role == ChatRole::Main
-                    && crate::settings::Settings::get(cx).notifications_enabled
-                {
-                    crate::platform::send_desktop_notification(
-                        &self.project_display_name(),
-                        &t!("notif-turn-complete"),
-                    );
+                } else {
+                    let main_window_active = crate::app_bridge::AppBridge::is_main_window_active(cx);
+                    let is_active_chat =
+                        crate::app_bridge::AppBridge::is_active_chat(cx.entity_id(), cx);
+                    if should_send_desktop_notification(
+                        crate::settings::Settings::get(cx).notifications_enabled,
+                        self.role == ChatRole::Main,
+                        main_window_active,
+                        is_active_chat,
+                    ) {
+                        crate::platform::send_desktop_notification(
+                            &self.project_display_name(),
+                            &t!("notif-turn-complete"),
+                        );
+                    }
                 }
                 if aborted || self.is_suspended {
                     self.send_all([json!({ "type": "get_state" })]);
@@ -3044,7 +3093,15 @@ impl ChatView {
                         .iter()
                         .any(|existing| existing.id == req.id)
                 {
-                    if crate::settings::Settings::get(cx).notifications_enabled {
+                    let main_window_active = crate::app_bridge::AppBridge::is_main_window_active(cx);
+                    let is_active_chat =
+                        crate::app_bridge::AppBridge::is_active_chat(cx.entity_id(), cx);
+                    if should_send_desktop_notification(
+                        crate::settings::Settings::get(cx).notifications_enabled,
+                        self.role == ChatRole::Main,
+                        main_window_active,
+                        is_active_chat,
+                    ) {
                         crate::platform::send_desktop_notification(
                             &self.project_display_name(),
                             &t!("notif-permission-needed", tool = req.tool_name),
@@ -8372,5 +8429,50 @@ mod tests {
         assert_eq!(log.entries().back().unwrap().payload, "payload-249");
         log.clear();
         assert!(log.entries().is_empty());
+    }
+
+    #[test]
+    fn rpc_payload_log_truncates_multibyte_utf8_without_panicking() {
+        // 3-byte UTF-8 Chinese chars ensure byte index 4096 falls mid-character.
+        let payload = json!({ "text": "中".repeat(2000) });
+        let prev = RpcPayloadLog::is_recording();
+        RpcPayloadLog::set_recording(true);
+        RpcPayloadLog::clear_global();
+        RpcPayloadLog::record_global(RpcDirection::In, "utf8-test", &payload);
+        let snap = RpcPayloadLog::snapshot();
+        RpcPayloadLog::set_recording(prev);
+        let entry = snap
+            .iter()
+            .rev()
+            .find(|e| e.session == "utf8-test")
+            .expect("entry recorded");
+        assert!(entry.payload.ends_with('…'));
+        assert!(entry.payload.len() <= 4096 + '…'.len_utf8());
+    }
+
+    #[test]
+    fn desktop_notification_fires_only_for_background_main_sessions() {
+        assert!(!should_send_desktop_notification(false, true, false, false));
+        assert!(!should_send_desktop_notification(true, false, false, false));
+        // Focused main window + active chat -> do not notify.
+        assert!(!should_send_desktop_notification(true, true, true, true));
+        // Focused main window + background chat -> notify.
+        assert!(should_send_desktop_notification(true, true, true, false));
+        // Unfocused main window + active chat -> notify.
+        assert!(should_send_desktop_notification(true, true, false, true));
+    }
+
+    #[test]
+    fn rpc_mode_rollback_restores_previous_state_on_error() {
+        let mut mode = Some("default".to_string());
+        let err = apply_with_rollback(&mut mode, Some("plan".to_string()), || {
+            Err::<(), _>("rpc disconnected")
+        });
+        assert!(err.is_err());
+        assert_eq!(mode.as_deref(), Some("default"));
+
+        let ok = apply_with_rollback(&mut mode, Some("plan".to_string()), || Ok::<(), &str>(()));
+        assert!(ok.is_ok());
+        assert_eq!(mode.as_deref(), Some("plan"));
     }
 }

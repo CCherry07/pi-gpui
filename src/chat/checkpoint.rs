@@ -48,6 +48,16 @@ fn sanitize_ref_segment(raw: &str) -> String {
 
 const DEFAULT_MAX_UNTRACKED_BYTES: u64 = 25 * 1024 * 1024;
 
+fn next_temp_index_path(prefix: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "pi-code-{prefix}-{}-{}-{seq}.tmp",
+        std::process::id(),
+        now_ms()
+    ))
+}
+
 fn git_cmd(git: &Path, workspace: &Path) -> Command {
     let mut cmd = Command::new(git);
     cmd.current_dir(workspace);
@@ -170,12 +180,7 @@ pub(super) fn capture_checkpoint_with_options(
         return None;
     }
 
-    let tmp_index = std::env::temp_dir().join(format!(
-        "pi-code-idx-{}-{}-{}.tmp",
-        std::process::id(),
-        turn_id,
-        now_ms()
-    ));
+    let tmp_index = next_temp_index_path(&format!("idx-{turn_id}"));
 
     if !stage_snapshot_into_temp_index(workspace, git, &tmp_index, max_untracked_bytes) {
         let _ = std::fs::remove_file(&tmp_index);
@@ -227,12 +232,11 @@ pub(super) fn preview_restore_with_options(
     git: &Path,
     max_untracked_bytes: u64,
 ) -> Result<Vec<(String, String)>, String> {
-    let tmp_index = std::env::temp_dir().join(format!(
-        "pi-code-diff-idx-{}-{}.tmp",
-        std::process::id(),
-        now_ms()
-    ));
-    let _ = stage_snapshot_into_temp_index(workspace, git, &tmp_index, max_untracked_bytes);
+    let tmp_index = next_temp_index_path("diff-idx");
+    if !stage_snapshot_into_temp_index(workspace, git, &tmp_index, max_untracked_bytes) {
+        let _ = std::fs::remove_file(&tmp_index);
+        return Err("failed to stage working tree snapshot into temporary index".to_string());
+    }
     let out = git_cmd(git, workspace)
         .env("GIT_INDEX_FILE", &tmp_index)
         .args(["diff", "--cached", "--name-status", tree_sha])
@@ -699,5 +703,27 @@ mod tests {
         assert!(!names.contains(&"big.bin"), "oversized untracked file should be skipped: {names:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_index_paths_are_unique_and_staging_errors_propagate() {
+        let p1 = next_temp_index_path("diff-idx");
+        let p2 = next_temp_index_path("diff-idx");
+        assert_ne!(p1, p2, "temp index paths must be unique within the same ms");
+
+        let dir = std::env::temp_dir().join(format!(
+            "pi-code-cp-err-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let res = preview_restore_with_options(
+            &dir,
+            "HEAD",
+            Path::new("/nonexistent/pi-code-git-binary"),
+            1024,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "staging failure must return Err");
     }
 }

@@ -6,7 +6,7 @@ use serde_json::json;
 use super::super::SettingsWindow;
 use super::super::components::{settings_row, settings_section};
 use crate::app_bridge::SettingsTab;
-use crate::pi_config::defaults::{self, THINKING_LEVELS};
+use crate::pi_config::defaults::THINKING_LEVELS;
 use crate::settings::{self, PostTurnActionBar, SendKey, Settings};
 use crate::ui::prelude::*;
 
@@ -68,7 +68,6 @@ pub fn render(
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let settings = Settings::get(cx).clone();
-    this.ensure_agent_defaults_loaded(cx);
 
     // 1. Sending
     let send_key_control = h_flex().gap(px(4.)).children(SendKey::OPTIONS.into_iter().map(|opt| {
@@ -236,9 +235,7 @@ pub fn render(
                     ButtonStyle::Subtle
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(dir) = this.selected_agent_dir(cx) {
-                        this.apply_agent_defaults_result(defaults::set_thinking_level(&dir, None), cx);
-                    }
+                    this.set_agent_thinking_level(None, cx);
                 })),
         )
         .children(THINKING_LEVELS.iter().copied().map(|level| {
@@ -251,12 +248,7 @@ pub fn render(
                     ButtonStyle::Subtle
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(dir) = this.selected_agent_dir(cx) {
-                        this.apply_agent_defaults_result(
-                            defaults::set_thinking_level(&dir, Some(level)),
-                            cx,
-                        );
-                    }
+                    this.set_agent_thinking_level(Some(level.to_string()), cx);
                 }))
         }));
 
@@ -276,15 +268,7 @@ pub fn render(
                     ButtonStyle::Subtle
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(dir) = this.selected_agent_dir(cx) {
-                        let pair = target
-                            .as_ref()
-                            .map(|(p, m)| (p.as_str(), m.as_str()));
-                        this.apply_agent_defaults_result(
-                            defaults::set_default_model(&dir, pair),
-                            cx,
-                        );
-                    }
+                    this.set_agent_default_model(target.clone(), cx);
                 }))
         }),
     );

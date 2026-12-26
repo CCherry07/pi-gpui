@@ -30,11 +30,6 @@ pub fn render(
     _window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
-    if this.git_env_cache.is_none() && !this.git_probing {
-        this.probe_git_and_gh(cx);
-    }
-    this.scan_workspace_repos(false, cx);
-
     let current = Settings::get(cx).clone();
     let colors = cx.theme().colors.clone();
 
@@ -673,9 +668,11 @@ pub fn scan_repos_blocking(
     let mut repos = Vec::new();
     let root_git = workspace.join(".git");
     if root_git.exists() {
-        let branch = std::process::Command::new(git_executable)
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(workspace)
+        let mut cmd = std::process::Command::new(git_executable);
+        cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(workspace);
+        crate::platform::hide_console(&mut cmd);
+        let branch = cmd
             .output()
             .ok()
             .filter(|o| o.status.success())

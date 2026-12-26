@@ -20,6 +20,20 @@ pub struct RemoteSetupPatch<'a> {
     pub executable: &'a str,
 }
 
+pub fn apply_remote_setup_edit_at(
+    remote_setups: &[PiSetup],
+    local_setups: &[PiSetup],
+    index: usize,
+    patch: RemoteSetupPatch<'_>,
+) -> Result<Vec<PiSetup>, String> {
+    let original_name = remote_setups
+        .get(index)
+        .ok_or_else(|| format!("unknown remote setup index: {index}"))?
+        .name
+        .to_string();
+    apply_remote_setup_edit(remote_setups, local_setups, &original_name, patch)
+}
+
 /// Validates and applies an in-place edit to a remote SSH setup, preserving
 /// `projects` (rewriting their host prefix if `host` changed), `env`, and `args`.
 pub fn apply_remote_setup_edit(
@@ -76,7 +90,7 @@ pub fn render(this: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) -> An
     this.ensure_remote_setup_fields(&settings.remote_setups, cx);
 
     let mut rows: Vec<AnyElement> = Vec::new();
-    for setup in &settings.remote_setups {
+    for (idx, setup) in settings.remote_setups.iter().enumerate() {
         let name = setup.name.clone();
         let host = setup.launch.host.clone().unwrap_or_default();
         let snap = setups_snapshots
@@ -143,20 +157,19 @@ pub fn render(this: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) -> An
                 .size(ButtonSize::Compact)
                 .icon_size(IconSize::XSmall)
                 .tooltip(Tooltip::text(t!("setups-remove")))
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let mut updated = Settings::get(cx).remote_setups.clone();
                     updated.retain(|s| s.name != name_remove);
+                    this.remote_setup_fields.clear();
                     settings::set(cx, "remote_setups", setups::remote_to_json(&updated));
                 })),
             );
 
-        let inputs_block = if let Some(fields) = this.remote_setup_fields.get(name.as_ref()) {
+        let inputs_block = if let Some(fields) = this.remote_setup_fields.get(&idx) {
             let make_box = |label: String,
                             input: gpui::Entity<crate::text_input::TextInput>,
-                            orig: gpui::SharedString,
+                            row_idx: usize,
                             cx: &mut Context<SettingsWindow>| {
-                let o1 = orig.clone();
-                let o2 = orig;
                 v_flex()
                     .flex_1()
                     .min_w(px(150.))
@@ -174,10 +187,10 @@ pub fn render(this: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) -> An
                             .border_color(colors.border)
                             .bg(colors.editor_background)
                             .on_action(cx.listener(move |this, _: &crate::chat::Submit, _, cx| {
-                                this.commit_remote_setup_fields(&o1, cx);
+                                this.commit_remote_setup_fields(row_idx, cx);
                             }))
                             .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                                this.commit_remote_setup_fields(&o2, cx);
+                                this.commit_remote_setup_fields(row_idx, cx);
                             }))
                             .child(input),
                     )
@@ -193,13 +206,13 @@ pub fn render(this: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) -> An
                         .child(make_box(
                             t!("setups-field-name"),
                             fields.name.clone(),
-                            name.clone(),
+                            idx,
                             cx,
                         ))
                         .child(make_box(
                             t!("remote-field-host"),
                             fields.host.clone(),
-                            name.clone(),
+                            idx,
                             cx,
                         )),
                 )
@@ -211,13 +224,13 @@ pub fn render(this: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) -> An
                         .child(make_box(
                             t!("setups-field-agent-dir"),
                             fields.agent_dir.clone(),
-                            name.clone(),
+                            idx,
                             cx,
                         ))
                         .child(make_box(
                             t!("setups-field-pi"),
                             fields.executable.clone(),
-                            name.clone(),
+                            idx,
                             cx,
                         )),
                 )
@@ -358,6 +371,52 @@ mod tests {
         assert_eq!(updated[0].launch.args, vec!["--flag".to_string()]);
         assert_eq!(
             updated[0].projects,
+            vec![PathBuf::from("/ssh:me@build.example.com:/srv/app")]
+        );
+    }
+
+    #[test]
+    fn index_targeted_rename_preserves_subsequent_sibling_edits() {
+        let remotes = vec![PiSetup {
+            name: "Mini".into(),
+            launch: Launch {
+                host: Some("mini".into()),
+                ..Launch::default()
+            },
+            projects: vec![PathBuf::from("/ssh:mini:/srv/app")],
+        }];
+        let after_name = apply_remote_setup_edit_at(
+            &remotes,
+            &[],
+            0,
+            RemoteSetupPatch {
+                name: "BuildBox",
+                host: "mini",
+                agent_dir: "",
+                executable: "",
+            },
+        )
+        .expect("rename by index");
+        assert_eq!(after_name[0].name.as_ref(), "BuildBox");
+
+        let after_host = apply_remote_setup_edit_at(
+            &after_name,
+            &[],
+            0,
+            RemoteSetupPatch {
+                name: "BuildBox",
+                host: "me@build.example.com",
+                agent_dir: "",
+                executable: "",
+            },
+        )
+        .expect("subsequent sibling host edit by same index");
+        assert_eq!(
+            after_host[0].launch.host.as_deref(),
+            Some("me@build.example.com")
+        );
+        assert_eq!(
+            after_host[0].projects,
             vec![PathBuf::from("/ssh:me@build.example.com:/srv/app")]
         );
     }

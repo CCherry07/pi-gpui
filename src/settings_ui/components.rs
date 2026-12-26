@@ -271,7 +271,7 @@ pub fn settings_placeholder_page(
 /// key_context (nesting `FileView`'s `FileView` and `FileFind` contexts inside).
 pub fn render_file_preview_modal<V: 'static>(
     modal: &FilePreviewModal,
-    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
@@ -280,10 +280,13 @@ pub fn render_file_preview_modal<V: 'static>(
     let path_for_open = modal.path.clone();
     let path_for_reveal = modal.path.clone();
     let close_listener = cx.listener(move |this, _, window, cx| on_close(this, window, cx));
+    let close_find_listener =
+        cx.listener(move |this, _: &crate::chat::CloseFind, window, cx| on_close(this, window, cx));
 
     div()
         .id("settings-file-preview-backdrop")
         .key_context(FILE_PREVIEW_MODAL_CONTEXT)
+        .on_action(close_find_listener)
         .absolute()
         .inset_0()
         .bg(colors.editor_background.opacity(0.76))

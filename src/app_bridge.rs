@@ -287,11 +287,36 @@ pub enum HubCommand {
     FocusMainWindow,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingOpenSettings {
+    pub tab: Option<SettingsTab>,
+    pub focus_key: Option<SharedString>,
+    pub pending: bool,
+}
+
+impl PendingOpenSettings {
+    pub fn record(&mut self, tab: Option<SettingsTab>, focus_key: Option<SharedString>) {
+        self.tab = tab;
+        self.focus_key = focus_key;
+        self.pending = true;
+    }
+
+    pub fn take_request(&mut self) -> Option<(Option<SettingsTab>, Option<SharedString>)> {
+        if !self.pending {
+            return None;
+        }
+        self.pending = false;
+        Some((self.tab.take(), self.focus_key.take()))
+    }
+}
+
 /// Global coordinator bridging `HubView` and the standalone `SettingsWindow`.
 pub struct AppBridge {
     pub main_window: Option<WindowHandle<HubView>>,
+    pub main_window_active: bool,
     pub settings_window: Option<WindowHandle<SettingsWindow>>,
     pub opening_settings: bool,
+    pub pending_open: PendingOpenSettings,
     pub runtime: Entity<RuntimeRegistry>,
     pub router: WindowRouterState,
     pub window_state: SettingsWindowState,
@@ -304,8 +329,10 @@ impl AppBridge {
         let runtime = cx.new(|_| RuntimeRegistry::default());
         cx.set_global(Self {
             main_window: None,
+            main_window_active: true,
             settings_window: None,
             opening_settings: false,
+            pending_open: PendingOpenSettings::default(),
             runtime,
             router: WindowRouterState::default(),
             window_state: SettingsWindowState::load(),
@@ -320,8 +347,27 @@ impl AppBridge {
         if cx.has_global::<Self>() {
             let bridge = cx.global_mut::<Self>();
             bridge.main_window = Some(window);
+            bridge.main_window_active = true;
             bridge.router.main_window = Some(window.window_id());
         }
+    }
+
+    pub fn set_main_window_active(active: bool, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().main_window_active = active;
+        }
+    }
+
+    pub fn is_main_window_active(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .map(|b| b.main_window_active)
+            .unwrap_or(false)
+    }
+
+    pub fn is_active_chat(chat_id: gpui::EntityId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|b| b.runtime.read(cx).active_chat.as_ref().map(|w| w.entity_id()))
+            == Some(chat_id)
     }
 
     pub fn save_window_state(width: f32, height: f32, last_tab: SettingsTab, cx: &mut App) {
@@ -346,12 +392,15 @@ impl AppBridge {
             let _ = main_window.update(cx, |hub, _, cx| hub.sync_runtime_registry(cx));
         }
 
+        if cx.try_global::<Self>().is_some_and(|b| b.opening_settings) {
+            if cx.has_global::<Self>() {
+                cx.global_mut::<Self>().pending_open.record(tab, focus_key);
+            }
+            return;
+        }
         let Some(bridge) = cx.try_global::<Self>() else {
             return;
         };
-        if bridge.opening_settings {
-            return;
-        }
         let target_tab = tab.unwrap_or(bridge.window_state.last_tab);
 
         // Reuse existing window if still open.
@@ -406,18 +455,31 @@ impl AppBridge {
                 })
                 .await;
             cx.update(|cx| {
-                if cx.has_global::<Self>() {
-                    cx.global_mut::<Self>().opening_settings = false;
-                }
+                let pending_req = if cx.has_global::<Self>() {
+                    let bridge = cx.global_mut::<Self>();
+                    bridge.opening_settings = false;
+                    bridge.pending_open.take_request()
+                } else {
+                    None
+                };
                 if let Ok(handle) = result {
+                    let final_tab = pending_req
+                        .as_ref()
+                        .and_then(|(t, _)| *t)
+                        .unwrap_or(open_tab);
                     if cx.has_global::<Self>() {
                         let bridge = cx.global_mut::<Self>();
                         bridge.settings_window = Some(handle);
                         bridge.router.settings_window = Some(handle.window_id());
-                        bridge.window_state.last_tab = open_tab;
+                        bridge.window_state.last_tab = final_tab;
                         bridge.window_state.save();
                     }
                     let _ = handle.update(cx, |view, window, cx| {
+                        if let Some((p_tab, p_key)) = pending_req
+                            && (p_tab.is_some() || p_key.is_some())
+                        {
+                            view.select_tab(final_tab, p_key, cx);
+                        }
                         window.activate_window();
                         window.focus(&view.focus_handle(cx), cx);
                     });
@@ -552,5 +614,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_open_request_preserves_latest_concurrent_deep_link() {
+        let mut pending = PendingOpenSettings::default();
+        assert_eq!(pending.take_request(), None);
+        pending.record(Some(SettingsTab::Git), Some("git-worktree".into()));
+        pending.record(Some(SettingsTab::Permissions), Some("permissions-rules".into()));
+        assert_eq!(
+            pending.take_request(),
+            Some((
+                Some(SettingsTab::Permissions),
+                Some(SharedString::from("permissions-rules"))
+            ))
+        );
+        assert_eq!(pending.take_request(), None);
     }
 }

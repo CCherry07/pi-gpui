@@ -92,6 +92,14 @@ pub fn probe_git(git_executable: &Path) -> GitEnvInfo {
     }
 }
 
+pub fn parse_gh_auth_summary(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| line.contains("Logged in"))
+        .or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map(str::to_string)
+}
+
 pub fn probe_gh() -> GhEnvInfo {
     let gh = Path::new("gh");
     let version = git_get(gh, None, &["--version"])
@@ -100,14 +108,7 @@ pub fn probe_gh() -> GhEnvInfo {
         return GhEnvInfo::default();
     }
     let (authenticated, account_summary) = match run_capture(gh, &["auth", "status"], None) {
-        Some((ok, text)) => {
-            let summary = text
-                .lines()
-                .map(str::trim)
-                .find(|line| line.contains("Logged in") || !line.is_empty())
-                .map(str::to_string);
-            (ok, summary)
-        }
+        Some((ok, text)) => (ok, parse_gh_auth_summary(&text)),
         None => (false, None),
     };
     GhEnvInfo {
@@ -350,5 +351,19 @@ mod tests {
         assert_eq!(cleared.local_email, None);
 
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn parses_gh_auth_status_logged_in_line() {
+        let sample = "github.com\n  ✓ Logged in to github.com account alice (keyring)\n  - Active account: true\n";
+        assert_eq!(
+            parse_gh_auth_summary(sample).as_deref(),
+            Some("✓ Logged in to github.com account alice (keyring)")
+        );
+        assert_eq!(
+            parse_gh_auth_summary("\n  not logged in\n").as_deref(),
+            Some("not logged in")
+        );
+        assert_eq!(parse_gh_auth_summary("   \n  "), None);
     }
 }

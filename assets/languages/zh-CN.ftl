@@ -1685,3 +1685,4 @@ settings-sessions-hidden-title = 已隐藏会话
 settings-sessions-hidden-about = 从侧边栏隐藏的会话仍保存在本地磁盘中，可随时一键恢复。
 settings-sessions-restore-hidden = 恢复所有隐藏会话
 settings-sessions-hidden-restored = 已恢复全部隐藏会话至侧边栏。
+changes-file-too-large = 文件差异体积超过设置的最大 Diff 展示上限。

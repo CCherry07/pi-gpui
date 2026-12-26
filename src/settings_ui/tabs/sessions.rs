@@ -23,7 +23,6 @@ pub fn render(
     _window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
-    this.ensure_session_modes_loaded(cx);
     let current = Settings::get(cx).clone();
     let stored = this.session_modes_ok().cloned().unwrap_or_default();
     let load_err = this.session_modes_err().map(str::to_string);
@@ -38,7 +37,13 @@ pub fn render(
         .and_then(|w| w.upgrade())
         .and_then(|chat| {
             let view = chat.read(cx);
-            view.is_ready().then(|| view.session_modes().clone())
+            (view.is_ready()
+                && super::permissions::live_chat_matches_selected_setup(
+                    view.workspace_path(),
+                    &this.selected_setup,
+                    &current,
+                ))
+            .then(|| view.session_modes().clone())
         });
     let is_live = live_modes.is_some();
     let modes = effective_modes(live_modes.as_ref(), &stored);

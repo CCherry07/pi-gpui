@@ -149,6 +149,7 @@ pub struct FileDiff {
     pub old_path: Option<String>,
     pub status: FileStatus,
     pub binary: bool,
+    pub too_large: bool,
     pub additions: usize,
     pub deletions: usize,
     pub lines: Vec<DiffLine>,
@@ -536,6 +537,18 @@ impl DiffPanel {
         let font = settings.buffer_font_family.clone();
         let show_raw_headers = settings.diff_show_raw_headers;
         let wrap_lines = settings.diff_wrap_lines;
+        let tab_spaces = " ".repeat(settings.editor_tab_width as usize);
+        if file.too_large {
+            return div()
+                .px(px(28.))
+                .py(px(4.))
+                .child(
+                    Label::new(t!("changes-file-too-large"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Placeholder),
+                )
+                .into_any_element();
+        }
         if file.binary {
             return div()
                 .px(px(28.))
@@ -562,7 +575,7 @@ impl DiffPanel {
         let shown = &file.lines[..file.lines.len().min(MAX_LINES_PER_FILE)];
         let texts: Vec<String> = shown
             .iter()
-            .map(|line| line.text.replace('\t', "    "))
+            .map(|line| line.text.replace('\t', &tab_spaces))
             .collect();
         let highlights = line_highlights(&file.path, shown, &texts, &colors.syntax);
         let lines = shown
@@ -977,7 +990,7 @@ pub fn load_changes_with_options(
     for file in &mut files {
         let approx_bytes: u64 = file.lines.iter().map(|line| line.text.len() as u64 + 1).sum();
         if approx_bytes > options.max_bytes {
-            file.binary = true;
+            file.too_large = true;
             file.lines.clear();
         }
     }
@@ -1224,14 +1237,19 @@ fn untracked_file(root: &Path, path: &str, max_bytes: u64) -> FileDiff {
         old_path: None,
         status: FileStatus::Untracked,
         binary: false,
+        too_large: false,
         additions: 0,
         deletions: 0,
         lines: Vec::new(),
     };
     let full_path = root.join(path);
     let too_big = place::metadata(&full_path).is_ok_and(|metadata| metadata.len > max_bytes);
+    if too_big {
+        file.too_large = true;
+        return file;
+    }
     match place::read(&full_path, max_bytes) {
-        Ok(bytes) if !too_big && !bytes.contains(&0) => {
+        Ok(bytes) if !bytes.contains(&0) => {
             let text = String::from_utf8_lossy(&bytes);
             file.lines = text
                 .lines()
@@ -1300,6 +1318,7 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
                 old_path: None,
                 status: FileStatus::Modified,
                 binary: false,
+                too_large: false,
                 additions: 0,
                 deletions: 0,
                 lines: Vec::new(),
@@ -1853,7 +1872,10 @@ Binary files a/logo.png and b/logo.png differ
             "expected ws.txt diff when ignore_whitespace is false"
         );
         let big = with_ws.files.iter().find(|f| f.path == "big.txt").unwrap();
-        assert!(big.binary, "expected big.txt > 512B to be capped as binary/skipped");
+        assert!(
+            big.too_large && !big.binary,
+            "expected big.txt > 512B to be capped as too_large (not binary)"
+        );
 
         let ignore_ws = load_changes_with_options(
             &repo.0,
@@ -1871,5 +1893,29 @@ Binary files a/logo.png and b/logo.png differ
         );
         let big_allowed = ignore_ws.files.iter().find(|f| f.path == "big.txt").unwrap();
         assert!(!big_allowed.binary, "expected big.txt <= 4096B to load text lines");
+    }
+
+    #[test]
+    fn oversized_text_file_sets_too_large_not_binary() {
+        let repo = TestFolder::new("diff-too-large");
+        repo.git(&["init", "-q"]);
+        repo.write("seed.txt", "a\n");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "init"]);
+        repo.write("huge.rs", &"let x = 1;\n".repeat(200));
+
+        let changes = load_changes_with_options(
+            &repo.0,
+            &DiffLoadOptions {
+                git_executable: PathBuf::from("git"),
+                ignore_whitespace: false,
+                max_bytes: 256,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let huge = changes.files.iter().find(|f| f.path == "huge.rs").unwrap();
+        assert!(huge.too_large, "oversized plain text file must set too_large");
+        assert!(!huge.binary, "oversized plain text file must NOT be mislabeled binary");
     }
 }

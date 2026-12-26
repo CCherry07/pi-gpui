@@ -534,6 +534,7 @@ impl HubView {
         .detach();
         // Installed or updated pi in a terminal? Coming back checks again.
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            crate::app_bridge::AppBridge::set_main_window_active(window.is_window_active(), cx);
             if !window.is_window_active() {
                 return;
             }
@@ -3664,6 +3665,10 @@ impl HubView {
         if running || row.file.is_none() {
             return;
         }
+        if !should_prompt_before_delete(Settings::get(cx).confirm_delete_session) {
+            self.delete_session(row, cx);
+            return;
+        }
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &t!(
@@ -6152,6 +6157,10 @@ fn path_ends_with(path: &Path, suffix: &[&std::ffi::OsStr]) -> bool {
 }
 
 
+pub(crate) fn should_prompt_before_delete(confirm_delete_session: bool) -> bool {
+    confirm_delete_session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6217,5 +6226,11 @@ mod tests {
         ];
         check(&nested[0], &nested, "/x/index.html");
         check(&nested[1], &nested, "a/x/index.html");
+    }
+
+    #[test]
+    fn confirm_delete_respects_confirm_delete_session_setting() {
+        assert!(should_prompt_before_delete(true));
+        assert!(!should_prompt_before_delete(false));
     }
 }

@@ -1825,3 +1825,4 @@ settings-sessions-hidden-title = Hidden Sessions
 settings-sessions-hidden-about = Sessions hidden from the sidebar stay on disk and can be restored anytime.
 settings-sessions-restore-hidden = Restore Hidden Sessions
 settings-sessions-hidden-restored = All hidden sessions have been restored to the sidebar.
+changes-file-too-large = File diff exceeds the configured max diff size limit.

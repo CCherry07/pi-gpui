@@ -34,7 +34,10 @@ pub struct AnimationTicker {
 
 impl AnimationTicker {
     pub fn set_active<V: 'static>(&mut self, active: bool, cx: &mut Context<V>) {
-        if !active {
+        let reduced = cx
+            .try_global::<crate::settings::Settings>()
+            .and_then(|s| s.reduced_motion);
+        if !should_tick_animation(active, reduced) {
             // Dropping the task cancels the loop.
             self.task = None;
             return;
@@ -50,5 +53,22 @@ impl AnimationTicker {
                 }
             }
         }));
+    }
+}
+
+pub fn should_tick_animation(active: bool, reduced_motion: Option<bool>) -> bool {
+    active && !reduced_motion.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduced_motion_setting_disables_animation_ticker() {
+        assert!(should_tick_animation(true, None));
+        assert!(should_tick_animation(true, Some(false)));
+        assert!(!should_tick_animation(true, Some(true)));
+        assert!(!should_tick_animation(false, Some(false)));
     }
 }

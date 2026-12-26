@@ -429,27 +429,39 @@ pub fn send_desktop_notification(title: &str, body: &str) {
         }
         #[cfg(target_os = "windows")]
         {
-            let esc = |s: &str| {
-                s.replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('\'', "''")
-            };
-            let script = format!(
-                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-                 $xml = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::new(); \
-                 $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{}</text><text id=\"2\">{}</text></binding></visual></toast>'); \
-                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Pi Code').Show($toast)",
-                esc(&title),
-                esc(&body)
-            );
+            let clean_title = sanitize_notification_text(&title);
+            let clean_body = sanitize_notification_text(&body);
             let mut command = Command::new("powershell");
-            command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            command
+                .env("PI_NOTIFY_TITLE", &clean_title)
+                .env("PI_NOTIFY_BODY", &clean_body)
+                .args(["-NoProfile", "-NonInteractive", "-Command", windows_toast_script()]);
             hide_console(&mut command);
             let _ = command.status();
         }
     });
+}
+
+/// Strips XML 1.0 invalid control characters before sending notification text.
+pub(crate) fn sanitize_notification_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| {
+            matches!(c, '\t' | '\n' | '\r') || (!c.is_control() && c != '\u{FFFE}' && c != '\u{FFFF}')
+        })
+        .collect()
+}
+
+/// PowerShell script that reads title/body strictly from environment variables
+/// and escapes XML via `SecurityElement::Escape`, preventing PowerShell quote
+/// injection (including Unicode smart quotes in PowerShell 5.1).
+pub(crate) fn windows_toast_script() -> &'static str {
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+     $t = [System.Security.SecurityElement]::Escape($env:PI_NOTIFY_TITLE); \
+     $b = [System.Security.SecurityElement]::Escape($env:PI_NOTIFY_BODY); \
+     $xml = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::new(); \
+     $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">' + $t + '</text><text id=\"2\">' + $b + '</text></binding></visual></toast>'); \
+     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Pi Code').Show($toast)"
 }
 
 /// Opens OS notification settings when supported (macOS).
@@ -1151,5 +1163,15 @@ mod tests {
             file://\n\
             /tmp/plain.txt\n";
         assert!(parse_uri_list(list).is_empty());
+    }
+
+    #[test]
+    fn windows_toast_sanitizer_strips_control_chars_and_uses_env_vars() {
+        let cleaned = sanitize_notification_text("Proj\x00\x07\x1b ‘Bob’s’\nDone");
+        assert_eq!(cleaned, "Proj ‘Bob’s’\nDone");
+        let script = windows_toast_script();
+        assert!(script.contains("$env:PI_NOTIFY_TITLE"));
+        assert!(script.contains("$env:PI_NOTIFY_BODY"));
+        assert!(script.contains("SecurityElement]::Escape"));
     }
 }
