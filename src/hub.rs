@@ -4473,7 +4473,10 @@ impl HubView {
                         move |this, _, _, cx| match crate::i18n::create_language_file(&directory) {
                             Ok((path, code)) => {
                                 settings::set(cx, "language", json!(code));
-                                open_in_editor(&path);
+                                platform::open_in_configured_editor(
+                                    &path,
+                                    &Settings::get(cx).external_editor,
+                                );
                             }
                             Err(error) => {
                                 this.notice = Some((
@@ -4624,7 +4627,12 @@ impl HubView {
                     .style(ButtonStyle::Filled)
                     .on_click({
                         let path = path.clone();
-                        move |_, _, _| open_in_editor(&path)
+                        move |_, _, cx| {
+                            platform::open_in_configured_editor(
+                                &path,
+                                &Settings::get(cx).external_editor,
+                            );
+                        }
                     }),
             );
 
@@ -6826,7 +6834,6 @@ fn path_ends_with(path: &Path, suffix: &[&std::ffi::OsStr]) -> bool {
     components.len() >= suffix.len() && components[components.len() - suffix.len()..] == *suffix
 }
 
-pub(crate) use crate::platform::open_in_editor;
 
 #[cfg(test)]
 mod tests {

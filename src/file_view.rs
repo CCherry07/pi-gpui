@@ -1365,7 +1365,12 @@ impl FileView {
             .child(
                 Button::new("file-open-in-editor", t!("files-open-in-editor"))
                     .icon(IconName::File)
-                    .on_click(move |_, _, _| crate::platform::open_in_editor(&path)),
+                    .on_click(move |_, _, cx| {
+                        crate::platform::open_in_configured_editor(
+                            &path,
+                            &crate::settings::Settings::get(cx).external_editor,
+                        );
+                    }),
             )
             .into_any_element()
     }

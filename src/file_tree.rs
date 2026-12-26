@@ -529,7 +529,10 @@ impl FilesPanel {
             item("file-menu-open", IconName::File, t!("files-open-in-editor")).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.menu = None;
-                    crate::hub::open_in_editor(&path);
+                    crate::platform::open_in_configured_editor(
+                        &path,
+                        &crate::settings::Settings::get(cx).external_editor,
+                    );
                     cx.notify();
                 }),
             )

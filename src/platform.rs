@@ -198,54 +198,264 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
     }
 }
 
-/// Opens a file in Zed when it is installed, otherwise in the default editor.
-pub fn open_in_editor(path: &std::path::Path) {
+/// An external editor discovered on this machine (or configured as a custom path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalEditorDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: std::path::PathBuf,
+}
+
+/// Probes standard installation locations and `PATH` for known external editors,
+/// plus a custom path entry when `custom` points to an existing local file/app.
+pub fn installed_external_editors(custom: &str) -> Vec<ExternalEditorDescriptor> {
+    let mut found = Vec::new();
+    let specs: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "zed",
+            "Zed",
+            &["/Applications/Zed.app"],
+            &["zed", "zeditor"],
+        ),
+        (
+            "cursor",
+            "Cursor",
+            &["/Applications/Cursor.app"],
+            &["cursor"],
+        ),
+        (
+            "vscode",
+            "VS Code",
+            &["/Applications/Visual Studio Code.app"],
+            &["code"],
+        ),
+        ("trae", "Trae", &["/Applications/Trae.app"], &["trae"]),
+        (
+            "windsurf",
+            "Windsurf",
+            &["/Applications/Windsurf.app", "/Applications/Winc.app"],
+            &["windsurf", "winc"],
+        ),
+        (
+            "sublime",
+            "Sublime Text",
+            &["/Applications/Sublime Text.app"],
+            &["subl"],
+        ),
+        ("xcode", "Xcode", &["/Applications/Xcode.app"], &[]),
+    ];
+
+    for &(id, label, mac_apps, binaries) in specs {
+        let mut resolved = None;
+        #[cfg(target_os = "macos")]
+        {
+            for app in mac_apps {
+                let candidate = std::path::PathBuf::from(app);
+                if candidate.exists() {
+                    resolved = Some(candidate);
+                    break;
+                }
+            }
+            if resolved.is_none()
+                && let Some(home) = crate::sessions::home_directory()
+            {
+                for app in mac_apps {
+                    if let Some(name) = std::path::Path::new(app).file_name() {
+                        let user_app = home.join("Applications").join(name);
+                        if user_app.exists() {
+                            resolved = Some(user_app);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = mac_apps;
+
+        if resolved.is_none() {
+            for bin in binaries {
+                if let Some(path) = crate::pi::find_on_path(bin) {
+                    resolved = Some(path);
+                    break;
+                }
+            }
+        }
+        if let Some(path) = resolved {
+            found.push(ExternalEditorDescriptor { id, label, path });
+        }
+    }
+
+    let trimmed = custom.trim();
+    if !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("auto")
+        && !found.iter().any(|entry| {
+            entry.id.eq_ignore_ascii_case(trimmed) || entry.label.eq_ignore_ascii_case(trimmed)
+        })
+    {
+        let expanded = crate::setups::expand(trimmed);
+        if expanded.exists() {
+            found.push(ExternalEditorDescriptor {
+                id: "custom",
+                label: "Custom",
+                path: expanded,
+            });
+        }
+    }
+    found
+}
+
+/// Resolves an external editor preference (`"auto"`, preset id/label, or custom
+/// path) against a discovered catalog. Returns `None` to signal OS default.
+pub fn resolve_external_editor_in(
+    pref: &str,
+    catalog: &[ExternalEditorDescriptor],
+) -> Option<std::path::PathBuf> {
+    let trimmed = pref.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return catalog
+            .iter()
+            .find(|entry| entry.id == "zed")
+            .map(|entry| entry.path.clone());
+    }
+    if let Some(entry) = catalog.iter().find(|entry| {
+        entry.id.eq_ignore_ascii_case(trimmed) || entry.label.eq_ignore_ascii_case(trimmed)
+    }) {
+        return Some(entry.path.clone());
+    }
+    let expanded = crate::setups::expand(trimmed);
+    if expanded.exists() {
+        return Some(expanded);
+    }
+    crate::pi::find_on_path(trimmed)
+}
+
+/// Opens a file in the configured external editor (or OS default if unset /
+/// unavailable). Preserves `zed://ssh/` remote links for `"auto"` and `"zed"`.
+pub fn open_in_configured_editor(path: &std::path::Path, pref: &str) {
     use std::process::Command;
 
-    // Zed opens files over ssh by itself; other editors get no path that
-    // means nothing on this computer.
+    let trimmed = pref.trim();
     if let Some((host, there)) = crate::remote_path::split(path) {
-        let mut link = format!("zed://ssh/{host}");
-        push_percent_encoded(&mut link, there.to_string_lossy().as_bytes(), b"/-._~");
-        if let Err(error) = open_link(&link) {
-            eprintln!("pi-gpui: could not open {link}: {error}");
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("auto")
+            || trimmed.eq_ignore_ascii_case("zed")
+        {
+            let mut link = format!("zed://ssh/{host}");
+            push_percent_encoded(&mut link, there.to_string_lossy().as_bytes(), b"/-._~");
+            if let Err(error) = open_link(&link) {
+                eprintln!("pi-gpui: could not open {link}: {error}");
+            }
         }
         return;
     }
 
-    let result = if cfg!(target_os = "macos") {
-        let zed = std::path::Path::new("/Applications/Zed.app");
-        let mut command = Command::new("open");
-        if zed.exists() {
-            command.arg("-a").arg(zed);
-        } else {
-            command.arg("-t");
-        }
-        command.arg(path).spawn().map(drop)
-    } else if cfg!(target_os = "windows") {
-        match crate::pi::find_on_path("zed") {
-            Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
-            // `start` (a cmd built-in) opens the file with its associated app.
-            None => {
-                let mut command = Command::new("cmd");
-                command.args(["/C", "start", ""]).arg(path);
+    let catalog = installed_external_editors(trimmed);
+    let editor = resolve_external_editor_in(trimmed, &catalog);
+    let result = match editor {
+        Some(editor_path) => {
+            #[cfg(target_os = "macos")]
+            {
+                if editor_path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                {
+                    Command::new("open")
+                        .arg("-a")
+                        .arg(&editor_path)
+                        .arg(path)
+                        .spawn()
+                        .map(drop)
+                } else {
+                    Command::new(&editor_path).arg(path).spawn().map(drop)
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut command = Command::new(&editor_path);
+                command.arg(path);
                 hide_console(&mut command);
                 command.spawn().map(drop)
             }
         }
-    } else {
-        // Zed's CLI is `zed`, or `zeditor` in some distributions' packages.
-        match ["zed", "zeditor"]
-            .into_iter()
-            .find(|program| crate::pi::find_on_path(program).is_some())
-        {
-            Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
-            None => Command::new("xdg-open").arg(path).spawn().map(drop),
+        None => {
+            if cfg!(target_os = "macos") {
+                Command::new("open").arg("-t").arg(path).spawn().map(drop)
+            } else if cfg!(target_os = "windows") {
+                let mut command = Command::new("cmd");
+                command.args(["/C", "start", ""]).arg(path);
+                hide_console(&mut command);
+                command.spawn().map(drop)
+            } else {
+                Command::new("xdg-open").arg(path).spawn().map(drop)
+            }
         }
     };
     if let Err(error) = result {
         eprintln!("pi-gpui: could not open {}: {error}", path.display());
     }
+}
+
+/// Opens a file in Zed when it is installed, otherwise in the default editor.
+pub fn open_in_editor(path: &std::path::Path) {
+    open_in_configured_editor(path, "auto");
+}
+
+/// Sends a best-effort non-blocking desktop notification on macOS, Windows, or Linux.
+pub fn send_desktop_notification(title: &str, body: &str) {
+    let title = title.to_string();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        use std::process::Command;
+
+        #[cfg(target_os = "macos")]
+        {
+            // Pass title and body through argv so arbitrary quotes/newlines can never inject script syntax.
+            let _ = Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv\n  display notification (item 2 of argv) with title (item 1 of argv)\nend run",
+                    "--",
+                    &title,
+                    &body,
+                ])
+                .status();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = Command::new("notify-send")
+                .args(["--app-name", "Pi Code", "--", &title, &body])
+                .status();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let esc = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('\'', "''")
+            };
+            let script = format!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+                 $xml = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]::new(); \
+                 $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{}</text><text id=\"2\">{}</text></binding></visual></toast>'); \
+                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Pi Code').Show($toast)",
+                esc(&title),
+                esc(&body)
+            );
+            let mut command = Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            hide_console(&mut command);
+            let _ = command.status();
+        }
+    });
+}
+
+/// Opens OS notification settings when supported (macOS).
+#[cfg(target_os = "macos")]
+pub fn open_notification_settings() {
+    let _ = open_link("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
 }
 
 /// Hands a link to the program registered for it.
@@ -828,10 +1038,55 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
 
 pub use pi_gpui_host::sessions::{canonical, without_verbatim_prefix};
 
-#[cfg(all(test, unix, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn external_editor_resolution_handles_auto_preset_and_missing_custom_path() {
+        let catalog = vec![
+            ExternalEditorDescriptor {
+                id: "cursor",
+                label: "Cursor",
+                path: std::path::PathBuf::from("/Applications/Cursor.app"),
+            },
+            ExternalEditorDescriptor {
+                id: "zed",
+                label: "Zed",
+                path: std::path::PathBuf::from("/Applications/Zed.app"),
+            },
+        ];
+
+        assert_eq!(
+            resolve_external_editor_in("auto", &catalog).as_deref(),
+            Some(std::path::Path::new("/Applications/Zed.app"))
+        );
+        assert_eq!(
+            resolve_external_editor_in("cursor", &catalog).as_deref(),
+            Some(std::path::Path::new("/Applications/Cursor.app"))
+        );
+        assert_eq!(
+            resolve_external_editor_in("Cursor", &catalog).as_deref(),
+            Some(std::path::Path::new("/Applications/Cursor.app"))
+        );
+        // Non-existent custom path falls back cleanly instead of returning a broken path.
+        assert_eq!(
+            resolve_external_editor_in("/definitely/missing/editor-bin", &catalog),
+            None
+        );
+
+        let existing = std::env::temp_dir();
+        assert_eq!(
+            resolve_external_editor_in(&existing.display().to_string(), &catalog).as_deref(),
+            Some(existing.as_path())
+        );
+
+        // `installed_external_editors` includes a valid custom path if provided.
+        let with_custom = installed_external_editors(&existing.display().to_string());
+        assert!(with_custom.iter().any(|e| e.id == "custom" && e.path == existing));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn wl_copy_is_only_tried_on_wayland() {
         assert!(!should_use_wl_copy(None));
@@ -839,6 +1094,7 @@ mod tests {
         assert!(should_use_wl_copy(Some(std::ffi::OsStr::new("wayland-0"))));
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_keeps_local_file_paths_in_order() {
         let list = b"# a comment\r\n\r\nfile:///tmp/a%20b.txt\r\n\
@@ -853,6 +1109,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_keeps_non_utf8_file_names() {
         use std::ffi::OsString;
@@ -866,6 +1123,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_dedupes_a_large_list() {
         let mut list = String::new();
@@ -878,6 +1136,7 @@ mod tests {
         assert_eq!(paths[9_999], std::path::PathBuf::from("/tmp/9999.txt"));
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn uri_list_skips_remote_malformed_and_non_file_lines() {
         let list = b"\
