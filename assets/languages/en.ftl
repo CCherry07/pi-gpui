@@ -2164,3 +2164,35 @@ settings-projects-mcp-title = Declared MCP Servers
 settings-projects-mcp-empty = No MCP servers declared for this project or setup.
 settings-projects-preview-mcp = Preview .pi/mcp.json
 settings-projects-manage-mcp = Manage in MCP…
+
+
+## Settings Center P2: Appearance Dual-Track Color Studio & .pie-theme.json
+
+settings-studio-title = Dual-Track Color Studio
+settings-studio-about = Customize Light and Dark tracks independently across 26 Pie semantic tokens with live preview, WCAG 2.1 contrast checks, and .pie-theme.json interop.
+settings-studio-custom-active = Custom: { $name }
+settings-studio-reset-track = Reset Track
+settings-studio-reset-all = Reset All
+settings-studio-wcag-title = WCAG 2.1
+settings-studio-wcag-polarity = Polarity inverted for selected track
+settings-studio-accent-beads = Accent presets
+settings-studio-clear-token = Reset this color to base preset
+settings-studio-show-semantic = Show Semantic Tokens (22)
+settings-studio-hide-semantic = Hide Semantic Tokens
+settings-studio-group-chat = Chat & Diff
+settings-studio-group-markdown = Markdown
+settings-studio-group-syntax = Code Syntax
+settings-studio-group-terminal = Terminal
+settings-studio-save-custom = Save as Custom Theme…
+settings-studio-save-name-ph = Custom theme name (e.g. Midnight Slate)…
+settings-studio-import = Import .pie-theme.json…
+settings-studio-import-prompt = Choose a .pie-theme.json file to import
+settings-studio-export = Export .pie-theme.json…
+settings-studio-saved-themes = Saved Custom Themes
+settings-studio-apply = Apply
+settings-studio-applied = Active
+settings-studio-saved-notice = Saved custom theme "{ $name }".
+settings-studio-imported-notice = Imported custom theme "{ $name }".
+settings-studio-exported-notice = Exported .pie-theme.json to { $path }.
+settings-studio-deleted-notice = Deleted custom theme.
+settings-studio-err-name = Please enter a valid theme name.

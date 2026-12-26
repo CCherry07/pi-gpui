@@ -2009,3 +2009,35 @@ settings-projects-mcp-title = 已声明 MCP 服务器
 settings-projects-mcp-empty = 当前项目与环境尚未声明任何 MCP 服务器。
 settings-projects-preview-mcp = 预览 .pi/mcp.json
 settings-projects-manage-mcp = 前往 MCP 管理…
+
+
+## 设置中心 P2：外观双轨 Color Studio 与 .pie-theme.json 互通
+
+settings-studio-title = 双轨调色工作室（Color Studio）
+settings-studio-about = 独立定制 Light 与 Dark 轨道的 26 项 Pie 语义色 Token，支持实时工作区预览、WCAG 2.1 对比度体检与 .pie-theme.json 跨端导入导出。
+settings-studio-custom-active = 自定义主题：{ $name }
+settings-studio-reset-track = 重置当前轨道
+settings-studio-reset-all = 全部重置
+settings-studio-wcag-title = WCAG 2.1 体检
+settings-studio-wcag-polarity = 背景明暗极性与当前轨道相反
+settings-studio-accent-beads = 强调色色珠
+settings-studio-clear-token = 恢复该色为预设默认值
+settings-studio-show-semantic = 展开 22 项语义 Token
+settings-studio-hide-semantic = 收起语义 Token
+settings-studio-group-chat = 对话与 Diff
+settings-studio-group-markdown = Markdown 排版
+settings-studio-group-syntax = 代码语法高亮
+settings-studio-group-terminal = 终端配色
+settings-studio-save-custom = 另存为自定义主题…
+settings-studio-save-name-ph = 输入主题名称（如 Midnight Slate）…
+settings-studio-import = 导入 .pie-theme.json…
+settings-studio-import-prompt = 选择要导入的 .pie-theme.json 主题文件
+settings-studio-export = 导出 .pie-theme.json…
+settings-studio-saved-themes = 已保存的自定义主题
+settings-studio-apply = 应用
+settings-studio-applied = 使用中
+settings-studio-saved-notice = 已保存自定义主题「{ $name }」。
+settings-studio-imported-notice = 已导入自定义主题「{ $name }」。
+settings-studio-exported-notice = 已导出 .pie-theme.json 至 { $path }。
+settings-studio-deleted-notice = 已删除自定义主题。
+settings-studio-err-name = 请输入有效的主题名称。

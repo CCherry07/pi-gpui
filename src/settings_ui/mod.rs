@@ -143,6 +143,13 @@ pub struct SettingsWindow {
     pub projects_sessions_show_all: bool,
     pub projects_skill_filter: tabs::projects::ProjectSkillFilter,
     pub projects_skill_search_input: Entity<TextInput>,
+    pub color_studio_dark_track: bool,
+    pub color_studio_show_semantic: bool,
+    pub color_studio_hex_inputs: HashMap<&'static str, Entity<TextInput>>,
+    pub color_studio_save_name_input: Entity<TextInput>,
+    pub color_studio_save_open: bool,
+    pub custom_themes_cache: Vec<(String, crate::ui::theme::ExportedPieTheme)>,
+    pub color_studio_debounce_gen: u64,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
     pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
     pub git_probing: bool,
@@ -179,6 +186,8 @@ pub struct SettingsWindow {
     _budget_task: Task<()>,
     _budget_sync_task: Task<()>,
     _projects_task: Task<()>,
+    _color_studio_debounce_task: Task<()>,
+    _color_studio_io_task: Task<()>,
     _git_probe_task: Task<()>,
     _git_repos_task: Task<()>,
     _git_identity_task: Task<()>,
@@ -221,6 +230,31 @@ impl SettingsWindow {
         let projects_skill_search_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-skills-search-placeholder"), cx)
         });
+        let color_studio_save_name_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-studio-save-name-ph"), cx)
+        });
+        let color_studio_dark_track = cx.theme().is_dark();
+        let initial_choice = crate::settings::BuiltinTheme::from_setting(&settings_snapshot.theme);
+        let initial_custom = settings_snapshot
+            .active_custom_theme
+            .as_deref()
+            .and_then(crate::ui::theme::load_custom_theme);
+        let initial_palette = crate::ui::theme::resolve_studio_palette(
+            initial_choice.preset,
+            initial_custom.as_ref(),
+            &settings_snapshot.theme_overrides,
+            color_studio_dark_track,
+        );
+        let mut color_studio_hex_inputs = HashMap::new();
+        for spec in tabs::color_studio::STUDIO_TOKENS {
+            let initial_hex = crate::ui::theme::format_hex_rgb(initial_palette.get(spec.key));
+            let entity = cx.new(|cx| {
+                let mut input = TextInput::single_line("#000000", cx);
+                input.set_text(initial_hex, cx);
+                input
+            });
+            color_studio_hex_inputs.insert(spec.key, entity);
+        }
         let native_plugin_install_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-plugins-native-install-ph"), cx)
         });
@@ -283,6 +317,7 @@ impl SettingsWindow {
             }),
             cx.observe_global::<Settings>(|this, cx| {
                 this.sync_plugin_fields_from_settings(cx);
+                this.sync_color_studio_inputs_from_settings(cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
@@ -317,6 +352,7 @@ impl SettingsWindow {
             cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
             cx.observe(&skills_search_input, |_, _, cx| cx.notify()),
             cx.observe(&projects_skill_search_input, |_, _, cx| cx.notify()),
+            cx.observe(&color_studio_save_name_input, |_, _, cx| cx.notify()),
             cx.observe(&npm_gallery_search_input, |this, _, cx| {
                 if this.active_tab == SettingsTab::Plugins
                     && this.plugin_track == tabs::plugins::PluginTrack::PiJsPackages
@@ -325,6 +361,12 @@ impl SettingsWindow {
                 }
             }),
         ];
+        for (&key, input) in &color_studio_hex_inputs {
+            subscriptions.push(cx.observe(input, move |this, entity, cx| {
+                let raw = entity.read(cx).text().to_string();
+                this.on_color_studio_hex_edited(key, raw, cx);
+            }));
+        }
         // Persist bounds, cancel any in-flight MCP OAuth child, and refocus main window on close.
         let weak_self = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -429,6 +471,13 @@ impl SettingsWindow {
             projects_sessions_show_all: false,
             projects_skill_filter: tabs::projects::ProjectSkillFilter::All,
             projects_skill_search_input,
+            color_studio_dark_track,
+            color_studio_show_semantic: false,
+            color_studio_hex_inputs,
+            color_studio_save_name_input,
+            color_studio_save_open: false,
+            custom_themes_cache: Vec::new(),
+            color_studio_debounce_gen: 0,
             git_env_cache: None,
             gh_env_cache: None,
             git_probing: false,
@@ -462,6 +511,8 @@ impl SettingsWindow {
             _budget_task: Task::ready(()),
             _budget_sync_task: Task::ready(()),
             _projects_task: Task::ready(()),
+            _color_studio_debounce_task: Task::ready(()),
+            _color_studio_io_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
             _git_repos_task: Task::ready(()),
             _git_identity_task: Task::ready(()),
@@ -484,6 +535,7 @@ impl SettingsWindow {
 
     fn refresh_tab_data_inner(&mut self, force: bool, cx: &mut Context<Self>) {
         match self.active_tab {
+            SettingsTab::Appearance => self.load_custom_themes_async(cx),
             SettingsTab::Composer => self.load_agent_defaults_async(force, cx),
             SettingsTab::Features => self.load_features_async(force, cx),
             SettingsTab::Mcp => self.load_mcp_async(force, cx),
@@ -2490,6 +2542,348 @@ impl SettingsWindow {
                     Ok(()) => {
                         this.notice = Some((t!("settings-project-trusted-notice"), Color::Success));
                         this.refresh_tab_data_forced(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn set_color_studio_track(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if self.color_studio_dark_track == dark {
+            return;
+        }
+        self.color_studio_dark_track = dark;
+        self.sync_color_studio_inputs_from_settings(cx);
+        cx.notify();
+    }
+
+    pub fn sync_color_studio_inputs_from_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::get(cx).clone();
+        let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
+        let custom = settings
+            .active_custom_theme
+            .as_deref()
+            .and_then(|slug| {
+                self.custom_themes_cache
+                    .iter()
+                    .find(|(s, _)| s == slug)
+                    .map(|(_, t)| t.clone())
+            })
+            .or_else(|| {
+                settings
+                    .active_custom_theme
+                    .as_deref()
+                    .and_then(crate::ui::theme::load_custom_theme)
+            });
+        let palette = crate::ui::theme::resolve_studio_palette(
+            choice.preset,
+            custom.as_ref(),
+            &settings.theme_overrides,
+            self.color_studio_dark_track,
+        );
+        for spec in tabs::color_studio::STUDIO_TOKENS {
+            let expected_rgb = palette.get(spec.key);
+            if let Some(input) = self.color_studio_hex_inputs.get(spec.key) {
+                let current_text = input.read(cx).text().to_string();
+                let current_parsed = crate::ui::theme::parse_hex_rgb(&current_text);
+                if current_parsed != Some(expected_rgb) {
+                    let formatted = crate::ui::theme::format_hex_rgb(expected_rgb);
+                    input.update(cx, |editor, cx| editor.set_text(formatted, cx));
+                }
+            }
+        }
+    }
+
+    fn on_color_studio_hex_edited(
+        &mut self,
+        key: &'static str,
+        raw: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((rgb, _)) = tabs::color_studio::normalize_hex_input(&raw) else {
+            cx.notify();
+            return;
+        };
+        let settings = Settings::get(cx).clone();
+        let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
+        let custom = settings
+            .active_custom_theme
+            .as_deref()
+            .and_then(|slug| {
+                self.custom_themes_cache
+                    .iter()
+                    .find(|(s, _)| s == slug)
+                    .map(|(_, t)| t.clone())
+            });
+        let dark = self.color_studio_dark_track;
+        let current_resolved = crate::ui::theme::resolve_studio_palette(
+            choice.preset,
+            custom.as_ref(),
+            &settings.theme_overrides,
+            dark,
+        );
+        if current_resolved.get(key) == rgb {
+            cx.notify();
+            return;
+        }
+        // Debounce JSONC persistence by 90ms while preview updates immediately
+        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        let token = self.color_studio_debounce_gen;
+        self._color_studio_debounce_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(90))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.color_studio_debounce_gen != token {
+                    return;
+                }
+                let mut next = Settings::get(cx).theme_overrides.clone();
+                next.track_mut(dark).set(key, Some(rgb));
+                crate::settings::set(cx, "theme_overrides", next.to_json());
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn set_color_studio_token_immediate(
+        &mut self,
+        dark: bool,
+        key: &'static str,
+        rgb: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        let mut next = Settings::get(cx).theme_overrides.clone();
+        next.track_mut(dark).set(key, rgb);
+        crate::settings::set(cx, "theme_overrides", next.to_json());
+        self.sync_color_studio_inputs_from_settings(cx);
+        cx.notify();
+    }
+
+    pub fn reset_color_studio_track(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        let mut next = Settings::get(cx).theme_overrides.clone();
+        *next.track_mut(dark) = crate::ui::theme::ThemeModeOverrides::default();
+        crate::settings::set(cx, "theme_overrides", next.to_json());
+        self.sync_color_studio_inputs_from_settings(cx);
+        cx.notify();
+    }
+
+    pub fn reset_color_studio_all(&mut self, cx: &mut Context<Self>) {
+        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        crate::settings::set(cx, "active_custom_theme", serde_json::Value::Null);
+        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+        self.sync_color_studio_inputs_from_settings(cx);
+        cx.notify();
+    }
+
+    pub fn load_custom_themes_async(&mut self, cx: &mut Context<Self>) {
+        let bg = cx.background_spawn(async move { crate::ui::theme::list_custom_themes() });
+        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+            let list = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.custom_themes_cache = list;
+                this.sync_color_studio_inputs_from_settings(cx);
+                cx.notify();
+            });
+        });
+    }
+
+    fn build_exported_pie_theme(&self, name: String, cx: &App) -> crate::ui::theme::ExportedPieTheme {
+        let settings = Settings::get(cx);
+        let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
+        let custom = settings
+            .active_custom_theme
+            .as_deref()
+            .and_then(|slug| {
+                self.custom_themes_cache
+                    .iter()
+                    .find(|(s, _)| s == slug)
+                    .map(|(_, t)| t.clone())
+            })
+            .or_else(|| {
+                settings
+                    .active_custom_theme
+                    .as_deref()
+                    .and_then(crate::ui::theme::load_custom_theme)
+            });
+        let light_pal = crate::ui::theme::resolve_studio_palette(
+            choice.preset,
+            custom.as_ref(),
+            &settings.theme_overrides,
+            false,
+        );
+        let dark_pal = crate::ui::theme::resolve_studio_palette(
+            choice.preset,
+            custom.as_ref(),
+            &settings.theme_overrides,
+            true,
+        );
+        crate::ui::theme::ExportedPieTheme {
+            name,
+            light: crate::ui::theme::ThemeModeOverrides::from_palette(&light_pal),
+            dark: crate::ui::theme::ThemeModeOverrides::from_palette(&dark_pal),
+        }
+    }
+
+    pub fn save_current_as_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let name = self.color_studio_save_name_input.read(cx).text().trim().to_string();
+        let slug = crate::ui::theme::slugify_theme_name(&name);
+        if name.is_empty() || slug.is_empty() {
+            self.notice = Some((t!("settings-studio-err-name"), Color::Warning));
+            cx.notify();
+            return;
+        }
+        let exported = self.build_exported_pie_theme(name.clone(), cx);
+        let slug_bg = slug.clone();
+        let bg = cx.background_spawn(async move {
+            crate::ui::theme::save_custom_theme(&slug_bg, &exported)?;
+            Ok::<_, String>(crate::ui::theme::list_custom_themes())
+        });
+        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => {
+                        this.custom_themes_cache = list;
+                        this.color_studio_save_open = false;
+                        this.color_studio_save_name_input
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        crate::settings::set(cx, "active_custom_theme", serde_json::json!(slug));
+                        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+                        this.notice =
+                            Some((t!("settings-studio-saved-notice", name = name), Color::Success));
+                        this.sync_color_studio_inputs_from_settings(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn delete_custom_theme_by_slug(&mut self, slug: String, cx: &mut Context<Self>) {
+        let slug_bg = slug.clone();
+        let bg = cx.background_spawn(async move {
+            crate::ui::theme::delete_custom_theme(&slug_bg)?;
+            Ok::<_, String>(crate::ui::theme::list_custom_themes())
+        });
+        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => {
+                        this.custom_themes_cache = list;
+                        if Settings::get(cx).active_custom_theme.as_deref() == Some(slug.as_str()) {
+                            crate::settings::set(cx, "active_custom_theme", serde_json::Value::Null);
+                        }
+                        this.notice =
+                            Some((t!("settings-studio-deleted-notice"), Color::Success));
+                        this.sync_color_studio_inputs_from_settings(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn import_pie_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("settings-studio-import-prompt").into()),
+        });
+        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = prompt.await else {
+                return;
+            };
+            let Some(source) = paths.into_iter().next() else {
+                return;
+            };
+            let res = cx
+                .background_spawn(async move {
+                    let theme = crate::ui::theme::load_custom_theme_from_path(&source)?;
+                    let slug = crate::ui::theme::slugify_theme_name(&theme.name);
+                    let slug = if slug.is_empty() {
+                        "imported-theme".to_string()
+                    } else {
+                        slug
+                    };
+                    crate::ui::theme::save_custom_theme(&slug, &theme)?;
+                    let list = crate::ui::theme::list_custom_themes();
+                    Ok::<_, String>((slug, theme.name, list))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok((slug, name, list)) => {
+                        this.custom_themes_cache = list;
+                        crate::settings::set(cx, "active_custom_theme", serde_json::json!(slug));
+                        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+                        this.notice = Some((
+                            t!("settings-studio-imported-notice", name = name),
+                            Color::Success,
+                        ));
+                        this.sync_color_studio_inputs_from_settings(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn export_pie_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        let settings = Settings::get(cx);
+        let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
+        let default_name = settings
+            .active_custom_theme
+            .as_deref()
+            .and_then(|slug| {
+                self.custom_themes_cache
+                    .iter()
+                    .find(|(s, _)| s == slug)
+                    .map(|(_, t)| t.name.clone())
+            })
+            .unwrap_or_else(|| crate::ui::theme::preset_label(choice.preset).to_string());
+        let exported = self.build_exported_pie_theme(default_name.clone(), cx);
+        let suggested = format!(
+            "{}.pie-theme.json",
+            crate::ui::theme::slugify_theme_name(&default_name)
+        );
+        let dir = crate::ui::theme::themes_directory()
+            .or_else(crate::sessions::home_directory)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = prompt.await else {
+                return;
+            };
+            let dest_display = crate::sessions::display_path(&dest);
+            let res = cx
+                .background_spawn(async move {
+                    crate::ui::theme::export_custom_theme_to_path(&dest, &exported)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => {
+                        this.notice = Some((
+                            t!("settings-studio-exported-notice", path = dest_display),
+                            Color::Success,
+                        ));
                     }
                     Err(err) => {
                         this.notice = Some((err, Color::Warning));

@@ -146,6 +146,7 @@ fn render_preset_card(
         .hover(|style| style.bg(colors.ghost_element_hover))
         .on_click(move |_, _, cx| {
             let next = BuiltinTheme { preset: id, mode }.setting();
+            settings::set(cx, "active_custom_theme", serde_json::Value::Null);
             settings::set(cx, "theme", json!(next));
         })
         .child(preview)
@@ -214,11 +215,11 @@ pub fn render(
         .flex()
         .flex_wrap()
         .gap(px(8.))
-        .children(
-            ui_theme::preset_metas()
-                .iter()
-                .map(|meta| render_preset_card(meta, current.preset == meta.id, current.mode, cx)),
-        );
+        .children(ui_theme::preset_metas().iter().map(|meta| {
+            let is_active =
+                settings.active_custom_theme.is_none() && current.preset == meta.id;
+            render_preset_card(meta, is_active, current.mode, cx)
+        }));
 
     let theme_section = settings_section(
         "appearance-theme",
@@ -590,10 +591,13 @@ pub fn render(
         cx,
     );
 
+    let color_studio_section = super::color_studio::render(this, cx);
+
     v_flex()
         .w_full()
         .gap(px(16.))
         .child(theme_section)
+        .child(color_studio_section)
         .child(typography_section)
         .child(transcript_section)
         .into_any_element()

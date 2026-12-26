@@ -1,6 +1,7 @@
 //! Tab content dispatcher for `SettingsWindow`.
 
 pub mod appearance;
+pub mod color_studio;
 pub mod composer;
 pub mod features;
 pub mod general;
