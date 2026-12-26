@@ -49,6 +49,10 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "tiff"] }
 # Already comes with gpui; reads an SVG's size before the file viewer renders it.
 usvg = { version = "0.51", default-features = false }
+# Strictly read-only SQLite access to `<agent_dir>/budget.db` + IANA budget cycle math.
+rusqlite = { version = "0.44", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already comes with gpui; AppKit/Foundation calls gpui does not wrap.

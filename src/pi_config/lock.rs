@@ -204,6 +204,18 @@ where
     patch_json_file_with_lock(path, &default_lock_path(path), mutate)
 }
 
+/// Acquires an exclusive advisory lock on `<path>.lock` and atomically replaces
+/// `path` with `map` without reading any existing (potentially corrupt) file.
+/// Used for explicit user-initiated recovery actions such as resetting a
+/// corrupt `budget.json`.
+pub fn overwrite_json_object_file(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
+    let _lock = ExclusiveLock::acquire_at(&default_lock_path(path))?;
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(map.clone()))
+        .map_err(|error| format!("serialize {}: {error}", path.display()))?;
+    rendered.push('\n');
+    write_atomic(path, rendered.as_bytes())
+}
+
 /// Acquires an exclusive advisory lock on `lock_path`, reads any JSON value
 /// (supporting top-level Arrays as well as Objects), applies `mutate`, writes
 /// atomically via a temp file + rename, and returns the updated value.

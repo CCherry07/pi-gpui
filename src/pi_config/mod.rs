@@ -5,6 +5,7 @@
 //! Remote SSH setups are explicitly excluded (`resolve_agent_dir` returns
 //! `None` when `launch.host.is_some()`).
 
+pub mod budget;
 pub mod defaults;
 pub mod features;
 pub mod git_env;
@@ -54,6 +55,7 @@ pub fn config_files(agent_dir: &Path) -> Vec<(&'static str, PathBuf, bool)> {
         ("mcp.json", agent_dir.join("mcp.json"), true),
         ("keybindings.json", agent_dir.join("keybindings.json"), true),
         ("trust.json", agent_dir.join("trust.json"), true),
+        ("budget.json", agent_dir.join("budget.json"), true),
         ("auth.json", agent_dir.join("auth.json"), false),
     ]
 }
