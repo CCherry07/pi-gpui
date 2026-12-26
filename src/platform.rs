@@ -96,15 +96,20 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt as _;
     use std::process::Command;
 
-    // delete_file wants single quotes; PowerShell escapes them by doubling.
-    let escaped = path.display().to_string().replace('\'', "''");
-    let script = format!(
+    // Pass path through environment variable so quotes/special chars never inject into PowerShell,
+    // and dispatch DeleteDirectory vs DeleteFile based on path type.
+    let script = if path.is_dir() {
         "Add-Type -AssemblyName Microsoft.VisualBasic; \
-         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped}', \
+         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:PI_TRASH_PATH, \
          'OnlyErrorDialogs', 'SendToRecycleBin')"
-    );
+    } else {
+        "Add-Type -AssemblyName Microsoft.VisualBasic; \
+         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:PI_TRASH_PATH, \
+         'OnlyErrorDialogs', 'SendToRecycleBin')"
+    };
     let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .env("PI_TRASH_PATH", path)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|error| error.to_string())?;
