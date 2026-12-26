@@ -222,27 +222,30 @@ fn analyze_context(
     }
     ancestor_items.reverse();
 
+    let mut seen_shadowed = HashSet::new();
     for (path, content, scope_label, shadowed) in ancestor_items {
         let canon = canonicalize(&path);
-        if !seen_paths.insert(canon) {
-            continue;
-        }
         let bytes = content.len() as u64;
         let lines = count_lines(&content);
         let est = estimate_tokens_bytes_div_4(bytes);
         if shadowed {
-            contributors.push(ContextContributor {
-                kind: ContextContributorKind::MemoryFile,
-                label: file_name_string(&path),
-                scope_label,
-                path: Some(path),
-                bytes,
-                lines,
-                est_tokens: est,
-                active: false,
-                inactive_reason: Some("Shadowed by nested linked worktree".to_string()),
-            });
-        } else {
+            // Track shadowed main-repo instructions separately so a linked
+            // worktree that symlinks `AGENTS.md -> main/AGENTS.md` still loads
+            // its active copy cleanly (matching `pi-rs` `resources.rs:165`).
+            if seen_shadowed.insert(path.clone()) {
+                contributors.push(ContextContributor {
+                    kind: ContextContributorKind::MemoryFile,
+                    label: file_name_string(&path),
+                    scope_label,
+                    path: Some(path),
+                    bytes,
+                    lines,
+                    est_tokens: est,
+                    active: false,
+                    inactive_reason: Some("Shadowed by nested linked worktree".to_string()),
+                });
+            }
+        } else if seen_paths.insert(canon) {
             memory_tokens = memory_tokens.saturating_add(est);
             contributors.push(ContextContributor {
                 kind: ContextContributorKind::MemoryFile,
@@ -475,14 +478,14 @@ fn count_dirty_files(git_bin: &str, repo: &Path) -> usize {
         .count()
 }
 
-fn inspect_sessions(
+fn inspect_session_files(
+    mut files: Vec<(PathBuf, SystemTime)>,
     workspace: &Path,
-    launches: &[Launch],
+    max_sessions: usize,
 ) -> (Vec<SessionInsightRow>, u64, usize, usize, usize) {
-    let dirs = pi_gpui_host::sessions::directories(workspace, launches);
-    let mut files = pi_gpui_host::sessions::files_in(&dirs);
-    files.truncate(MAX_INSPECTED_SESSIONS);
-
+    // Sort newest-first before filtering sidecars and capping so `read_dir`
+    // order and sidecar files never displace recent primary sessions.
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let week = Duration::from_secs(7 * 86_400);
     let mut rows = Vec::new();
     let mut total_bytes = 0_u64;
@@ -491,6 +494,9 @@ fn inspect_sessions(
     let mut worktree_count = 0_usize;
 
     for (path, modified) in files {
+        if rows.len() >= max_sessions {
+            break;
+        }
         let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let Some((message_count, is_worktree)) = scan_session_jsonl(&path, workspace) else {
             continue;
@@ -523,6 +529,15 @@ fn inspect_sessions(
     }
 
     (rows, total_bytes, total_messages, recent_7d, worktree_count)
+}
+
+fn inspect_sessions(
+    workspace: &Path,
+    launches: &[Launch],
+) -> (Vec<SessionInsightRow>, u64, usize, usize, usize) {
+    let dirs = pi_gpui_host::sessions::directories(workspace, launches);
+    let files = pi_gpui_host::sessions::files_in(&dirs);
+    inspect_session_files(files, workspace, MAX_INSPECTED_SESSIONS)
 }
 
 /// Returns `None` if the session file is a sidecar or unreadable, else
@@ -842,6 +857,89 @@ mod tests {
             .filter(|c| c.kind == ContextContributorKind::MemoryFile && c.active)
             .collect();
         assert_eq!(active_memory.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_nested_worktree_agents_md_is_loaded_once_not_dropped() {
+        let root = temp_dir("symlink-wt");
+        let agent_dir = root.join("agent");
+        let main_repo = root.join("repo");
+        fs::create_dir_all(&agent_dir).unwrap();
+        fs::create_dir_all(main_repo.join(".git/worktrees/wt1")).unwrap();
+        fs::write(main_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(main_repo.join("AGENTS.md"), "m".repeat(400)).unwrap();
+
+        let wt_gitdir = main_repo.join(".git/worktrees/wt1");
+        fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+        fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        let wt = main_repo.join(".worktrees/wt1");
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(main_repo.join("AGENTS.md"), wt.join("AGENTS.md")).unwrap();
+
+        let launch = Launch {
+            agent_dir: Some(agent_dir.clone()),
+            ..Launch::default()
+        };
+        let snap = analyze(&agent_dir, &wt, None, "git", std::slice::from_ref(&launch));
+        let active_memory: Vec<_> = snap
+            .contributors
+            .iter()
+            .filter(|c| c.kind == ContextContributorKind::MemoryFile && c.active)
+            .collect();
+        assert_eq!(
+            active_memory.len(),
+            1,
+            "symlinked worktree AGENTS.md must stay active once"
+        );
+        assert_eq!(snap.memory_tokens, 100);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_sessions_sorts_by_modified_descending_and_skips_sidecars_before_cap() {
+        let root = temp_dir("sess-sort");
+        let ws = root.join("proj");
+        fs::create_dir_all(&ws).unwrap();
+        let cwd_json = serde_json::to_string(&ws.display().to_string()).unwrap();
+
+        let write_sess = |name: &str, text: &str, sidecar: bool| {
+            let p = root.join(name);
+            let header = if sidecar {
+                format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{name}\",\"timestamp\":\"2026-12-26T00:00:00Z\",\"cwd\":{cwd_json},\"sessionKind\":\"sidecar\"}}\n")
+            } else {
+                format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{name}\",\"timestamp\":\"2026-12-26T00:00:00Z\",\"cwd\":{cwd_json}}}\n")
+            };
+            let body = format!(
+                "{header}{{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-12-26T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n"
+            );
+            fs::write(&p, body).unwrap();
+            p
+        };
+
+        let sidecar_new = write_sess("sc.jsonl", "sidecar", true);
+        let oldest = write_sess("old.jsonl", "oldest", false);
+        let newest = write_sess("new.jsonl", "newest", false);
+        let middle = write_sess("mid.jsonl", "middle", false);
+
+        // Pass unsorted input with sidecar & oldest first, cap = 2
+        let files = vec![
+            (sidecar_new, UNIX_EPOCH + Duration::from_secs(500)),
+            (oldest, UNIX_EPOCH + Duration::from_secs(100)),
+            (middle, UNIX_EPOCH + Duration::from_secs(200)),
+            (newest, UNIX_EPOCH + Duration::from_secs(400)),
+        ];
+        let (rows, _, _, _, _) = inspect_session_files(files, &ws, 2);
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, vec!["newest", "middle"]);
 
         let _ = fs::remove_dir_all(&root);
     }

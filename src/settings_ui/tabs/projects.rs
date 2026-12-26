@@ -37,6 +37,10 @@ pub enum ProjectSkillFilter {
     Issues,
 }
 
+pub fn visible_project_skills_count(total: usize, show_all: bool) -> usize {
+    if show_all { total } else { total.min(20) }
+}
+
 pub fn sort_sessions(
     sessions: &[SessionInsightRow],
     sort: ProjectSessionSort,
@@ -218,6 +222,7 @@ pub fn render(
                 this.projects_selected_root = Some(target.clone());
                 this.projects_focused_subrepo = None;
                 this.projects_sessions_show_all = false;
+                this.projects_skills_show_all = false;
                 this.load_projects_insights_async(true, cx);
             }))
         }))
@@ -1007,7 +1012,9 @@ pub fn render(
                 .into_any_element(),
         );
     } else {
-        for (idx, skill) in filtered_skills.iter().take(20).enumerate() {
+        let visible_skills_limit =
+            visible_project_skills_count(filtered_skills.len(), this.projects_skills_show_all);
+        for (idx, skill) in filtered_skills.iter().take(visible_skills_limit).enumerate() {
             let tok = if !skill.manual_only && !skill.shadowed && !skill.untrusted {
                 format!("~{} tok", format_tokens(skill_catalog_tokens(skill)))
             } else {
@@ -1089,6 +1096,26 @@ pub fn render(
                         })),
                     )
                     .into_any_element(),
+            );
+        }
+        if filtered_skills.len() > 20 {
+            let show_all = this.projects_skills_show_all;
+            skill_rows.push(
+                Button::new(
+                    "projects-skills-toggle-all",
+                    if show_all {
+                        t!("settings-show-less")
+                    } else {
+                        t!("settings-show-all", count = filtered_skills.len())
+                    },
+                )
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Subtle)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.projects_skills_show_all = !this.projects_skills_show_all;
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
     }
@@ -1255,5 +1282,7 @@ mod tests {
         let searched = filter_project_skills(&skills, ProjectSkillFilter::All, "man");
         assert_eq!(searched.len(), 1);
         assert_eq!(searched[0].name, "manual");
+        assert_eq!(visible_project_skills_count(25, false), 20);
+        assert_eq!(visible_project_skills_count(25, true), 25);
     }
 }

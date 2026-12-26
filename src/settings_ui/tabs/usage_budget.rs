@@ -53,6 +53,28 @@ pub fn progress_tone(percent: f64, warn_at: f64) -> ProgressTone {
     }
 }
 
+pub fn can_sync_invoice(state: &BudgetConfigState) -> bool {
+    matches!(state, BudgetConfigState::GateActive(_))
+}
+
+pub fn window_utilization_percent(spend: f64, limit: f64) -> f64 {
+    if limit > 0.0 {
+        spend / limit
+    } else if spend > 0.0 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+pub fn daily_table_rows(daily: &[BreakdownRow]) -> Vec<BreakdownRow> {
+    daily.iter().rev().cloned().collect()
+}
+
+pub fn visible_breakdown_count(total: usize, show_all: bool) -> usize {
+    if show_all { total } else { total.min(12) }
+}
+
 pub fn current_month_date_bounds(today: NaiveDate) -> (String, String) {
     let start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
     let end = start
@@ -381,6 +403,7 @@ fn render_token_strip(tokens: &TokenBreakdown, calls: u64, delta: Option<f64>) -
 
 fn render_rule_card(
     card: &RuleSpendCard,
+    sync_enabled: bool,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
@@ -438,6 +461,7 @@ fn render_rule_card(
                         t!("settings-budget-sync-btn"),
                     )
                     .size(ButtonSize::Compact)
+                    .disabled(!sync_enabled)
                     .style(ButtonStyle::Subtle)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_budget_sync_modal(provider_for_sync.clone(), effective_usd, cx);
@@ -505,11 +529,7 @@ fn render_rule_card(
                 .zip(card.window_spend_usd)
                 .zip(card.window_limit_usd),
             |el, ((win_len, win_spend), win_limit)| {
-                let win_pct = if win_limit > 0.0 {
-                    win_spend / win_limit
-                } else {
-                    0.0
-                };
+                let win_pct = window_utilization_percent(win_spend, win_limit);
                 el.child(
                     v_flex()
                         .w_full()
@@ -555,7 +575,8 @@ fn render_rule_card(
 fn render_breakdown_list(
     rows: &[BreakdownRow],
     metric: BudgetMetricMode,
-    cx: &App,
+    show_all: bool,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
     if rows.is_empty() {
@@ -565,7 +586,8 @@ fn render_breakdown_list(
             .into_any_element();
     }
 
-    let items = rows.iter().take(12).enumerate().map(|(idx, row)| {
+    let limit = visible_breakdown_count(rows.len(), show_all);
+    let items = rows.iter().take(limit).enumerate().map(|(idx, row)| {
         let share = match metric {
             BudgetMetricMode::Cost => row.share_cost,
             BudgetMetricMode::Tokens => row.share_tokens,
@@ -626,13 +648,37 @@ fn render_breakdown_list(
             .into_any_element()
     });
 
-    v_flex().w_full().gap(px(10.)).children(items).into_any_element()
+    v_flex()
+        .w_full()
+        .gap(px(10.))
+        .children(items)
+        .when(rows.len() > 12, |el| {
+            let count = rows.len();
+            el.child(
+                Button::new(
+                    "budget-breakdown-toggle-all",
+                    if show_all {
+                        t!("settings-show-less")
+                    } else {
+                        t!("settings-show-all", count = count)
+                    },
+                )
+                .size(ButtonSize::Compact)
+                .style(ButtonStyle::Subtle)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.budget_breakdown_show_all = !this.budget_breakdown_show_all;
+                    cx.notify();
+                })),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_daily_bar_chart(
     daily: &[BreakdownRow],
     metric: BudgetMetricMode,
-    cx: &App,
+    show_all: bool,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
     if daily.is_empty() {
@@ -710,7 +756,12 @@ fn render_daily_bar_chart(
                 .border_color(colors.border_variant)
                 .children(bars),
         )
-        .child(render_breakdown_list(daily, metric, cx))
+        .child(render_breakdown_list(
+            &daily_table_rows(daily),
+            metric,
+            show_all,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1028,8 +1079,9 @@ pub fn render(
                     .into_any_element(),
             );
         } else {
+            let sync_enabled = can_sync_invoice(&snapshot.config_state);
             for card in &snapshot.rule_cards {
-                overview_rows.push(render_rule_card(card, cx));
+                overview_rows.push(render_rule_card(card, sync_enabled, cx));
             }
         }
 
@@ -1111,6 +1163,7 @@ pub fn render(
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.budget_dimension = dim;
+                this.budget_breakdown_show_all = false;
                 cx.notify();
             }))
         }),
@@ -1146,19 +1199,32 @@ pub fn render(
                 })),
         );
 
+    let breakdown_show_all = this.budget_breakdown_show_all;
     let breakdown_body = match this.budget_dimension {
-        BreakdownDimension::Provider => {
-            render_breakdown_list(&snapshot.by_provider, this.budget_metric, cx)
-        }
-        BreakdownDimension::Model => {
-            render_breakdown_list(&snapshot.by_model, this.budget_metric, cx)
-        }
-        BreakdownDimension::Origin => {
-            render_breakdown_list(&snapshot.by_origin, this.budget_metric, cx)
-        }
-        BreakdownDimension::Daily => {
-            render_daily_bar_chart(&snapshot.daily, this.budget_metric, cx)
-        }
+        BreakdownDimension::Provider => render_breakdown_list(
+            &snapshot.by_provider,
+            this.budget_metric,
+            breakdown_show_all,
+            cx,
+        ),
+        BreakdownDimension::Model => render_breakdown_list(
+            &snapshot.by_model,
+            this.budget_metric,
+            breakdown_show_all,
+            cx,
+        ),
+        BreakdownDimension::Origin => render_breakdown_list(
+            &snapshot.by_origin,
+            this.budget_metric,
+            breakdown_show_all,
+            cx,
+        ),
+        BreakdownDimension::Daily => render_daily_bar_chart(
+            &snapshot.daily,
+            this.budget_metric,
+            breakdown_show_all,
+            cx,
+        ),
     };
 
     page = page.child(settings_section(
@@ -1375,7 +1441,7 @@ pub fn render(
             t!("settings-budget-calibration-sync-desc"),
             Button::new("budget-open-sync-btn", t!("settings-budget-sync-invoice"))
                 .size(ButtonSize::Compact)
-                .disabled(config_corrupt || !has_rules)
+                .disabled(!can_sync_invoice(&snapshot.config_state))
                 .style(ButtonStyle::Tinted(TintColor::Accent))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_budget_sync_modal(None, global_effective, cx);
@@ -1762,5 +1828,40 @@ mod tests {
             current_month_date_bounds(NaiveDate::from_ymd_opt(2028, 2, 10).unwrap());
         assert_eq!(leap_start, "2028-02-01");
         assert_eq!(leap_end, "2028-02-29");
+    }
+
+    #[test]
+    fn sync_requires_gate_active_zero_window_exceeds_and_daily_table_is_newest_first() {
+        use crate::pi_config::budget::BudgetConfig;
+        assert!(!can_sync_invoice(&BudgetConfigState::Inactive));
+        assert!(!can_sync_invoice(&BudgetConfigState::TrackingOnly(
+            BudgetConfig::default()
+        )));
+        assert!(!can_sync_invoice(&BudgetConfigState::ConfigError(
+            "bad".into()
+        )));
+        assert!(can_sync_invoice(&BudgetConfigState::GateActive(
+            BudgetConfig::default()
+        )));
+
+        assert_eq!(window_utilization_percent(0.0, 0.0), 0.0);
+        assert_eq!(window_utilization_percent(1.5, 0.0), 1.0);
+        assert!((window_utilization_percent(15.0, 30.0) - 0.5).abs() < 1e-6);
+
+        let daily: Vec<BreakdownRow> = (1..=20)
+            .map(|d| BreakdownRow {
+                key: format!("2026-12-{d:02}"),
+                calls: 1,
+                cost_usd: d as f64,
+                tokens: TokenBreakdown::default(),
+                share_cost: 0.05,
+                share_tokens: 0.05,
+            })
+            .collect();
+        let table = daily_table_rows(&daily);
+        assert_eq!(table[0].key, "2026-12-20");
+        assert_eq!(table[19].key, "2026-12-01");
+        assert_eq!(visible_breakdown_count(20, false), 12);
+        assert_eq!(visible_breakdown_count(20, true), 20);
     }
 }

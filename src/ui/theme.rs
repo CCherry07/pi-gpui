@@ -1884,44 +1884,8 @@ pub fn install_ui_theme_with_overrides(
     name: SharedString,
     ui_theme: UiTheme,
 ) {
-    if custom.is_none() && overrides.track(dark).is_empty() {
-        install_ui_theme(cx, preset, name, ui_theme);
-        return;
-    }
-    let pal = resolve_studio_palette(preset, custom, overrides, dark);
-    let mut derived = Theme::from_ui_theme_for_preset(preset, name, &ui_theme);
-    derived.colors.code_block_background = rgb(pal.surface);
-    derived.colors.user_bubble = rgb(pal.user_bubble);
-    derived.colors.markdown = MarkdownColors {
-        heading: rgb(pal.md_heading),
-        link: rgb(pal.md_link),
-        inline_code: rgb(pal.md_code),
-        inline_code_bg: rgb(pal.md_code_bg),
-        quote: rgb(pal.md_quote),
-        quote_border: rgb(pal.md_quote_border),
-        hr: rgb(pal.md_hr),
-        list_bullet: rgb(pal.md_list_bullet),
-        code_header_bg: if dark {
-            hex(0xffffffff).opacity(0.04)
-        } else {
-            hex(0x000000ff).opacity(0.032)
-        },
-        selection_bg: rgb(pal.selection_bg).opacity(if dark { 0.72 } else { 0.55 }),
-    };
-    derived.colors.syntax = SyntaxColors::from_palette(SyntaxColors::palette(
-        pal.syntax_comment,
-        pal.syntax_keyword,
-        pal.syntax_string,
-        pal.syntax_number,
-        pal.syntax_function,
-        pal.syntax_type,
-        pal.syntax_number,
-        pal.syntax_keyword,
-        None,
-        pal.syntax_variable,
-        pal.syntax_type,
-        pal.syntax_attribute,
-    ));
+    let derived =
+        Theme::from_ui_theme_with_overrides(preset, custom, overrides, dark, name, &ui_theme);
     UiTheme::set(cx, ui_theme);
     cx.set_global(derived);
 }
@@ -1930,10 +1894,23 @@ pub fn themes_directory() -> Option<PathBuf> {
     crate::sessions::app_data_directory().map(|dir| dir.join("themes"))
 }
 
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5_u32;
+    for &b in bytes {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
 pub fn slugify_theme_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
     let mut slug = String::new();
     let mut prev_dash = true;
-    for ch in name.chars() {
+    for ch in trimmed.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
@@ -1949,7 +1926,13 @@ pub fn slugify_theme_name(name: &str) -> String {
             out.pop();
         }
     }
-    out
+    if out.is_empty() {
+        // Pure non-ASCII (e.g. CJK) theme names get a deterministic ASCII slug
+        // so Save never rejects them and distinct Imports never collide.
+        format!("theme-{:08x}", fnv1a_32(trimmed.as_bytes()))
+    } else {
+        out
+    }
 }
 
 fn validate_theme_slug(slug: &str) -> Result<String, String> {
@@ -2079,6 +2062,9 @@ pub struct ThemeColors {
     pub code_block_background: Hsla,
     /// Right-aligned user message bubble background.
     pub user_bubble: Hsla,
+    pub terminal_background: Hsla,
+    pub terminal_foreground: Hsla,
+    pub terminal_cursor: Hsla,
     /// Semantic Markdown rendering tokens (aligned with Pie's `ThemeMarkdownColors`).
     pub markdown: MarkdownColors,
     pub syntax: SyntaxColors,
@@ -2316,6 +2302,9 @@ impl ThemeColors {
             info_background: tint_bg(c.info),
             code_block_background,
             user_bubble,
+            terminal_background: editor_background,
+            terminal_foreground: fg,
+            terminal_cursor: accent,
             markdown,
             syntax,
         }
@@ -2442,6 +2431,57 @@ impl Theme {
             mode: ui.mode,
             colors: ThemeColors::from_ui_theme_for_preset(preset, ui),
         }
+    }
+
+    pub fn from_ui_theme_with_overrides(
+        preset: &str,
+        custom: Option<&ExportedPieTheme>,
+        overrides: &ThemeOverrides,
+        dark: bool,
+        name: SharedString,
+        ui: &UiTheme,
+    ) -> Self {
+        let mut derived = Self::from_ui_theme_for_preset(preset, name, ui);
+        if custom.is_none() && overrides.track(dark).is_empty() {
+            return derived;
+        }
+        let pal = resolve_studio_palette(preset, custom, overrides, dark);
+        derived.colors.code_block_background = rgb(pal.surface);
+        derived.colors.user_bubble = rgb(pal.user_bubble);
+        derived.colors.terminal_background = rgb(pal.terminal_background);
+        derived.colors.terminal_foreground = rgb(pal.terminal_foreground);
+        derived.colors.terminal_cursor = rgb(pal.terminal_cursor);
+        derived.colors.markdown = MarkdownColors {
+            heading: rgb(pal.md_heading),
+            link: rgb(pal.md_link),
+            inline_code: rgb(pal.md_code),
+            inline_code_bg: rgb(pal.md_code_bg),
+            quote: rgb(pal.md_quote),
+            quote_border: rgb(pal.md_quote_border),
+            hr: rgb(pal.md_hr),
+            list_bullet: rgb(pal.md_list_bullet),
+            code_header_bg: if dark {
+                hex(0xffffffff).opacity(0.04)
+            } else {
+                hex(0x000000ff).opacity(0.032)
+            },
+            selection_bg: rgb(pal.selection_bg).opacity(if dark { 0.72 } else { 0.55 }),
+        };
+        derived.colors.syntax = SyntaxColors::from_palette(SyntaxColors::palette(
+            pal.syntax_comment,
+            pal.syntax_keyword,
+            pal.syntax_string,
+            pal.syntax_number,
+            pal.syntax_function,
+            pal.syntax_type,
+            pal.syntax_number,
+            pal.syntax_keyword,
+            None,
+            pal.syntax_variable,
+            pal.syntax_type,
+            pal.syntax_attribute,
+        ));
+        derived
     }
 
     /// Default dark theme fixture for unit tests.
@@ -2740,5 +2780,36 @@ mod tests {
         assert_eq!(resolved.background, 0x111111);
         assert_eq!(resolved.accent, 0xFF0077); // override wins over custom theme
         assert_eq!(resolved.terminal_cursor, 0x3366FF);
+    }
+
+    #[test]
+    fn slugify_theme_name_handles_pure_cjk_names_deterministically_without_collision() {
+        assert_eq!(slugify_theme_name("Midnight Slate"), "midnight-slate");
+        let s1 = slugify_theme_name("深海主题");
+        let s2 = slugify_theme_name("深海主题");
+        let s3 = slugify_theme_name("森林主题");
+        assert!(!s1.is_empty(), "pure CJK name must produce a valid non-empty slug");
+        assert_eq!(s1, s2, "CJK slug must be deterministic");
+        assert_ne!(s1, s3, "distinct CJK names must not collide on the same slug");
+        assert!(validate_theme_slug(&s1).is_ok());
+        assert!(slugify_theme_name("   ").is_empty());
+    }
+
+    #[test]
+    fn theme_colors_apply_terminal_token_overrides() {
+        let overrides = ThemeOverrides {
+            light: ThemeModeOverrides::default(),
+            dark: ThemeModeOverrides {
+                terminal_background: Some(0x101820),
+                terminal_foreground: Some(0xE0F0FF),
+                terminal_cursor: Some(0xFF44AA),
+                ..ThemeModeOverrides::default()
+            },
+        };
+        let ui = build_ui_theme_with_overrides("pie", None, &overrides, true);
+        let derived = Theme::from_ui_theme_with_overrides("pie", None, &overrides, true, "Test".into(), &ui);
+        assert_eq!(derived.colors.terminal_background, rgb(0x101820));
+        assert_eq!(derived.colors.terminal_foreground, rgb(0xE0F0FF));
+        assert_eq!(derived.colors.terminal_cursor, rgb(0xFF44AA));
     }
 }

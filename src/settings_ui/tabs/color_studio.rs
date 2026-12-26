@@ -896,9 +896,10 @@ pub fn render(
                         ButtonStyle::Outlined
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.color_studio_pending.clear();
                         settings::set(cx, "active_custom_theme", json!(slug_apply));
                         settings::set(cx, "theme_overrides", json!({}));
-                        this.sync_color_studio_inputs_from_settings(cx);
+                        this.sync_color_studio_inputs_from_settings(true, cx);
                     })),
                 )
                 .child(

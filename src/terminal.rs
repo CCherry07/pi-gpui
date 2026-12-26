@@ -493,7 +493,7 @@ impl Render for TerminalPanel {
                 .relative()
                 .flex_1()
                 .min_h(px(0.))
-                .bg(colors.editor_background)
+                .bg(colors.terminal_background)
                 .child(div().absolute().inset_0().child(size_observer))
                 .child(
                     div()
@@ -506,7 +506,7 @@ impl Render for TerminalPanel {
                         .font_family(font)
                         .text_size(ui_px(12., cx))
                         .line_height(ui_px(17., cx))
-                        .text_color(colors.text)
+                        .text_color(colors.terminal_foreground)
                         .children(rendered_lines)
                         .when_some(exited, |this, code| {
                             this.child(
@@ -550,7 +550,10 @@ fn theme_rgb(cx: &gpui::App) -> ((u8, u8, u8), (u8, u8, u8)) {
         )
     };
     let colors = &cx.theme().colors;
-    (to_rgb(colors.text), to_rgb(colors.editor_background))
+    (
+        to_rgb(colors.terminal_foreground),
+        to_rgb(colors.terminal_background),
+    )
 }
 
 fn default_shell() -> (PathBuf, Vec<OsString>) {
@@ -632,16 +635,16 @@ fn span_style_to_highlight(
     let mut fg = resolve_term_color(style.fg, colors, is_dark);
     let mut bg = resolve_term_color(style.bg, colors, is_dark);
     if style.inverse {
-        let old_fg = fg.unwrap_or(colors.text);
-        let old_bg = bg.unwrap_or(colors.editor_background);
+        let old_fg = fg.unwrap_or(colors.terminal_foreground);
+        let old_bg = bg.unwrap_or(colors.terminal_background);
         fg = Some(old_bg);
         bg = Some(old_fg);
     }
     if style.dim {
-        fg = Some(fg.unwrap_or(colors.text).opacity(0.6));
+        fg = Some(fg.unwrap_or(colors.terminal_foreground).opacity(0.6));
     }
     if span.cursor {
-        bg = Some(colors.text_accent.opacity(0.32));
+        bg = Some(colors.terminal_cursor.opacity(0.32));
     }
     HighlightStyle {
         color: fg,

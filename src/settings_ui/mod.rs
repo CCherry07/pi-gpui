@@ -134,6 +134,7 @@ pub struct SettingsWindow {
     pub budget_range: crate::pi_config::budget::BudgetTimeRange,
     pub budget_dimension: crate::pi_config::budget::BreakdownDimension,
     pub budget_metric: tabs::usage_budget::BudgetMetricMode,
+    pub budget_breakdown_show_all: bool,
     pub budget_rule_editor: Option<tabs::usage_budget::BudgetRuleEditorState>,
     pub budget_sync_modal: Option<tabs::usage_budget::BudgetSyncModalState>,
     pub projects_slot: ConfigLoadSlot<crate::pi_config::project_insights::ProjectInsightsSnapshot>,
@@ -142,6 +143,7 @@ pub struct SettingsWindow {
     pub projects_session_sort: tabs::projects::ProjectSessionSort,
     pub projects_sessions_show_all: bool,
     pub projects_skill_filter: tabs::projects::ProjectSkillFilter,
+    pub projects_skills_show_all: bool,
     pub projects_skill_search_input: Entity<TextInput>,
     pub color_studio_dark_track: bool,
     pub color_studio_show_semantic: bool,
@@ -149,7 +151,9 @@ pub struct SettingsWindow {
     pub color_studio_save_name_input: Entity<TextInput>,
     pub color_studio_save_open: bool,
     pub custom_themes_cache: Vec<(String, crate::ui::theme::ExportedPieTheme)>,
+    pub color_studio_pending: PendingColorEdits,
     pub color_studio_debounce_gen: u64,
+    pub color_studio_list_gen: u64,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
     pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
     pub git_probing: bool,
@@ -187,7 +191,8 @@ pub struct SettingsWindow {
     _budget_sync_task: Task<()>,
     _projects_task: Task<()>,
     _color_studio_debounce_task: Task<()>,
-    _color_studio_io_task: Task<()>,
+    _color_studio_list_task: Task<()>,
+    _color_studio_dialog_task: Task<()>,
     _git_probe_task: Task<()>,
     _git_repos_task: Task<()>,
     _git_identity_task: Task<()>,
@@ -317,7 +322,7 @@ impl SettingsWindow {
             }),
             cx.observe_global::<Settings>(|this, cx| {
                 this.sync_plugin_fields_from_settings(cx);
-                this.sync_color_studio_inputs_from_settings(cx);
+                this.sync_color_studio_inputs_from_settings(false, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
@@ -374,6 +379,7 @@ impl SettingsWindow {
                 .upgrade()
                 .map(|entity| {
                     entity.update(cx, |this, cx| {
+                        this.flush_color_studio_pending(cx);
                         this.cancel_mcp_oauth(cx);
                         this.active_tab
                     })
@@ -462,6 +468,7 @@ impl SettingsWindow {
             budget_range: crate::pi_config::budget::BudgetTimeRange::CurrentCycle,
             budget_dimension: crate::pi_config::budget::BreakdownDimension::Provider,
             budget_metric: tabs::usage_budget::BudgetMetricMode::Cost,
+            budget_breakdown_show_all: false,
             budget_rule_editor: None,
             budget_sync_modal: None,
             projects_slot: ConfigLoadSlot::default(),
@@ -470,6 +477,7 @@ impl SettingsWindow {
             projects_session_sort: tabs::projects::ProjectSessionSort::Recent,
             projects_sessions_show_all: false,
             projects_skill_filter: tabs::projects::ProjectSkillFilter::All,
+            projects_skills_show_all: false,
             projects_skill_search_input,
             color_studio_dark_track,
             color_studio_show_semantic: false,
@@ -477,7 +485,9 @@ impl SettingsWindow {
             color_studio_save_name_input,
             color_studio_save_open: false,
             custom_themes_cache: Vec::new(),
+            color_studio_pending: PendingColorEdits::default(),
             color_studio_debounce_gen: 0,
+            color_studio_list_gen: 0,
             git_env_cache: None,
             gh_env_cache: None,
             git_probing: false,
@@ -512,7 +522,8 @@ impl SettingsWindow {
             _budget_sync_task: Task::ready(()),
             _projects_task: Task::ready(()),
             _color_studio_debounce_task: Task::ready(()),
-            _color_studio_io_task: Task::ready(()),
+            _color_studio_list_task: Task::ready(()),
+            _color_studio_dialog_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
             _git_repos_task: Task::ready(()),
             _git_identity_task: Task::ready(()),
@@ -2480,7 +2491,12 @@ impl SettingsWindow {
     pub fn load_projects_insights_async(&mut self, force: bool, cx: &mut Context<Self>) {
         let agent_dir = self.selected_agent_dir(cx);
         let project_root = self.effective_projects_root(cx);
-        let focused = self.projects_focused_subrepo.clone();
+        let focused = project_root
+            .as_deref()
+            .and_then(|root| resolve_focused_subrepo(self.projects_focused_subrepo.as_deref(), root));
+        if self.projects_focused_subrepo != focused {
+            self.projects_focused_subrepo = focused.clone();
+        }
         let cache_key = match (&agent_dir, &project_root) {
             (Some(a), Some(p)) => {
                 let focus_tag = focused
@@ -2552,16 +2568,28 @@ impl SettingsWindow {
         });
     }
 
+    pub fn flush_color_studio_pending(&mut self, cx: &mut Context<Self>) {
+        if self.color_studio_pending.is_empty() {
+            return;
+        }
+        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        let mut next = Settings::get(cx).theme_overrides.clone();
+        if self.color_studio_pending.drain_into(&mut next) {
+            crate::settings::set(cx, "theme_overrides", next.to_json());
+        }
+    }
+
     pub fn set_color_studio_track(&mut self, dark: bool, cx: &mut Context<Self>) {
         if self.color_studio_dark_track == dark {
             return;
         }
+        self.flush_color_studio_pending(cx);
         self.color_studio_dark_track = dark;
-        self.sync_color_studio_inputs_from_settings(cx);
+        self.sync_color_studio_inputs_from_settings(true, cx);
         cx.notify();
     }
 
-    pub fn sync_color_studio_inputs_from_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn sync_color_studio_inputs_from_settings(&mut self, force: bool, cx: &mut Context<Self>) {
         let settings = Settings::get(cx).clone();
         let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
         let custom = settings
@@ -2587,10 +2615,12 @@ impl SettingsWindow {
         );
         for spec in tabs::color_studio::STUDIO_TOKENS {
             let expected_rgb = palette.get(spec.key);
+            let has_pending = self
+                .color_studio_pending
+                .has_key(self.color_studio_dark_track, spec.key);
             if let Some(input) = self.color_studio_hex_inputs.get(spec.key) {
                 let current_text = input.read(cx).text().to_string();
-                let current_parsed = crate::ui::theme::parse_hex_rgb(&current_text);
-                if current_parsed != Some(expected_rgb) {
+                if should_overwrite_hex_input(&current_text, expected_rgb, has_pending, force) {
                     let formatted = crate::ui::theme::format_hex_rgb(expected_rgb);
                     input.update(cx, |editor, cx| editor.set_text(formatted, cx));
                 }
@@ -2626,11 +2656,12 @@ impl SettingsWindow {
             &settings.theme_overrides,
             dark,
         );
-        if current_resolved.get(key) == rgb {
+        if current_resolved.get(key) == rgb && !self.color_studio_pending.has_key(dark, key) {
             cx.notify();
             return;
         }
-        // Debounce JSONC persistence by 90ms while preview updates immediately
+        // Accumulate multi-field edits and debounce JSONC persistence by 90ms
+        self.color_studio_pending.record(dark, key, rgb);
         self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
         let token = self.color_studio_debounce_gen;
         self._color_studio_debounce_task = cx.spawn(async move |this, cx| {
@@ -2641,9 +2672,7 @@ impl SettingsWindow {
                 if this.color_studio_debounce_gen != token {
                     return;
                 }
-                let mut next = Settings::get(cx).theme_overrides.clone();
-                next.track_mut(dark).set(key, Some(rgb));
-                crate::settings::set(cx, "theme_overrides", next.to_json());
+                this.flush_color_studio_pending(cx);
             });
         });
         cx.notify();
@@ -2656,38 +2685,45 @@ impl SettingsWindow {
         rgb: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
+        self.flush_color_studio_pending(cx);
         let mut next = Settings::get(cx).theme_overrides.clone();
         next.track_mut(dark).set(key, rgb);
         crate::settings::set(cx, "theme_overrides", next.to_json());
-        self.sync_color_studio_inputs_from_settings(cx);
+        self.sync_color_studio_inputs_from_settings(true, cx);
         cx.notify();
     }
 
     pub fn reset_color_studio_track(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.color_studio_pending.clear();
         self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
         let mut next = Settings::get(cx).theme_overrides.clone();
         *next.track_mut(dark) = crate::ui::theme::ThemeModeOverrides::default();
         crate::settings::set(cx, "theme_overrides", next.to_json());
-        self.sync_color_studio_inputs_from_settings(cx);
+        self.sync_color_studio_inputs_from_settings(true, cx);
         cx.notify();
     }
 
     pub fn reset_color_studio_all(&mut self, cx: &mut Context<Self>) {
+        self.color_studio_pending.clear();
         self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
         crate::settings::set(cx, "active_custom_theme", serde_json::Value::Null);
         crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
-        self.sync_color_studio_inputs_from_settings(cx);
+        self.sync_color_studio_inputs_from_settings(true, cx);
         cx.notify();
     }
 
     pub fn load_custom_themes_async(&mut self, cx: &mut Context<Self>) {
+        self.color_studio_list_gen = self.color_studio_list_gen.wrapping_add(1);
+        let token = self.color_studio_list_gen;
         let bg = cx.background_spawn(async move { crate::ui::theme::list_custom_themes() });
-        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+        self._color_studio_list_task = cx.spawn(async move |this, cx| {
             let list = bg.await;
             let _ = this.update(cx, |this, cx| {
+                if this.color_studio_list_gen != token {
+                    return;
+                }
                 this.custom_themes_cache = list;
-                this.sync_color_studio_inputs_from_settings(cx);
+                this.sync_color_studio_inputs_from_settings(false, cx);
                 cx.notify();
             });
         });
@@ -2731,6 +2767,7 @@ impl SettingsWindow {
     }
 
     pub fn save_current_as_custom_theme(&mut self, cx: &mut Context<Self>) {
+        self.flush_color_studio_pending(cx);
         let name = self.color_studio_save_name_input.read(cx).text().trim().to_string();
         let slug = crate::ui::theme::slugify_theme_name(&name);
         if name.is_empty() || slug.is_empty() {
@@ -2744,7 +2781,7 @@ impl SettingsWindow {
             crate::ui::theme::save_custom_theme(&slug_bg, &exported)?;
             Ok::<_, String>(crate::ui::theme::list_custom_themes())
         });
-        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
                 match res {
@@ -2757,7 +2794,7 @@ impl SettingsWindow {
                         crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
                         this.notice =
                             Some((t!("settings-studio-saved-notice", name = name), Color::Success));
-                        this.sync_color_studio_inputs_from_settings(cx);
+                        this.sync_color_studio_inputs_from_settings(true, cx);
                     }
                     Err(err) => {
                         this.notice = Some((err, Color::Warning));
@@ -2765,7 +2802,8 @@ impl SettingsWindow {
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn delete_custom_theme_by_slug(&mut self, slug: String, cx: &mut Context<Self>) {
@@ -2774,7 +2812,7 @@ impl SettingsWindow {
             crate::ui::theme::delete_custom_theme(&slug_bg)?;
             Ok::<_, String>(crate::ui::theme::list_custom_themes())
         });
-        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let res = bg.await;
             let _ = this.update(cx, |this, cx| {
                 match res {
@@ -2785,7 +2823,7 @@ impl SettingsWindow {
                         }
                         this.notice =
                             Some((t!("settings-studio-deleted-notice"), Color::Success));
-                        this.sync_color_studio_inputs_from_settings(cx);
+                        this.sync_color_studio_inputs_from_settings(true, cx);
                     }
                     Err(err) => {
                         this.notice = Some((err, Color::Warning));
@@ -2793,7 +2831,8 @@ impl SettingsWindow {
                 }
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub fn import_pie_theme_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2803,7 +2842,7 @@ impl SettingsWindow {
             multiple: false,
             prompt: Some(t!("settings-studio-import-prompt").into()),
         });
-        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+        self._color_studio_dialog_task = cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = prompt.await else {
                 return;
             };
@@ -2834,7 +2873,7 @@ impl SettingsWindow {
                             t!("settings-studio-imported-notice", name = name),
                             Color::Success,
                         ));
-                        this.sync_color_studio_inputs_from_settings(cx);
+                        this.sync_color_studio_inputs_from_settings(true, cx);
                     }
                     Err(err) => {
                         this.notice = Some((err, Color::Warning));
@@ -2846,6 +2885,7 @@ impl SettingsWindow {
     }
 
     pub fn export_pie_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        self.flush_color_studio_pending(cx);
         let settings = Settings::get(cx);
         let choice = crate::settings::BuiltinTheme::from_setting(&settings.theme);
         let default_name = settings
@@ -2867,7 +2907,7 @@ impl SettingsWindow {
             .or_else(crate::sessions::home_directory)
             .unwrap_or_else(|| PathBuf::from("."));
         let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
-        self._color_studio_io_task = cx.spawn(async move |this, cx| {
+        self._color_studio_dialog_task = cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(dest))) = prompt.await else {
                 return;
             };
@@ -3952,6 +3992,68 @@ pub fn tab_shows_remote_fallback_banner(
         || (tab == SettingsTab::Plugins && plugin_track != tabs::plugins::PluginTrack::AppPlugins)
 }
 
+pub fn resolve_focused_subrepo(
+    focused: Option<&std::path::Path>,
+    project_root: &std::path::Path,
+) -> Option<PathBuf> {
+    focused
+        .filter(|path| path.starts_with(project_root))
+        .map(std::path::Path::to_path_buf)
+}
+
+#[derive(Debug, Default)]
+pub struct PendingColorEdits {
+    entries: HashMap<(bool, &'static str), u32>,
+}
+
+impl PendingColorEdits {
+    pub fn record(&mut self, dark: bool, key: &'static str, rgb: u32) {
+        self.entries.insert((dark, key), rgb);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn has_key(&self, dark: bool, key: &'static str) -> bool {
+        self.entries.contains_key(&(dark, key))
+    }
+
+    pub fn drain_into(&mut self, overrides: &mut crate::ui::theme::ThemeOverrides) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        for ((dark, key), rgb) in self.entries.drain() {
+            overrides.track_mut(dark).set(key, Some(rgb));
+        }
+        true
+    }
+}
+
+pub fn should_overwrite_hex_input(
+    current_text: &str,
+    expected_rgb: u32,
+    has_pending: bool,
+    force: bool,
+) -> bool {
+    if force {
+        return true;
+    }
+    if has_pending {
+        return false;
+    }
+    let trimmed = current_text.trim();
+    if !trimmed.is_empty() && crate::ui::theme::parse_hex_rgb(trimmed).is_none() {
+        // User is mid-typing a partial hex value (e.g. "#3b"): never clobber!
+        return false;
+    }
+    crate::ui::theme::parse_hex_rgb(trimmed) != Some(expected_rgb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3999,5 +4101,35 @@ mod tests {
             SettingsTab::General,
             tabs::plugins::PluginTrack::AppPlugins
         ));
+    }
+
+    #[test]
+    fn resolve_focused_subrepo_clears_stale_path_outside_project_root() {
+        let proj_a = PathBuf::from("/tmp/proj-a");
+        let sub_a = PathBuf::from("/tmp/proj-a/packages/web");
+        let proj_b = PathBuf::from("/tmp/proj-b");
+        assert_eq!(
+            resolve_focused_subrepo(Some(&sub_a), &proj_a),
+            Some(sub_a.clone())
+        );
+        assert_eq!(resolve_focused_subrepo(Some(&sub_a), &proj_b), None);
+    }
+
+    #[test]
+    fn pending_color_edits_accumulate_multi_field_updates_and_preserve_partial_typing() {
+        let mut pending = PendingColorEdits::default();
+        pending.record(true, "accent", 0x3B9EFF);
+        pending.record(true, "background", 0x111213);
+        let mut ov = crate::ui::theme::ThemeOverrides::default();
+        assert!(pending.drain_into(&mut ov));
+        assert_eq!(ov.dark.accent, Some(0x3B9EFF));
+        assert_eq!(ov.dark.background, Some(0x111213));
+
+        // Partial typing "#3b" must NOT be clobbered on non-forced sync
+        assert!(!should_overwrite_hex_input("#3b", 0x007AFF, false, false));
+        // Unflushed pending key must NOT be clobbered on non-forced sync
+        assert!(!should_overwrite_hex_input("#111213", 0x171717, true, false));
+        // Forced sync (Reset / Track switch) MUST overwrite
+        assert!(should_overwrite_hex_input("#3b", 0x007AFF, false, true));
     }
 }

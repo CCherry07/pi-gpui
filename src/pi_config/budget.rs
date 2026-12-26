@@ -1139,7 +1139,8 @@ fn aggregate_breakdowns(
     let mut stmt = conn
         .prepare(
             "SELECT timestamp_ms, provider_id, model_id, is_subscription, origin,
-                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    cost_usd, cost_from_provider
              FROM spend_events
              WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2",
         )
@@ -1173,6 +1174,7 @@ fn aggregate_breakdowns(
         let cache_read = non_negative_u64(row.get::<_, i64>(7).map_err(|e| e.to_string())?);
         let cache_write = non_negative_u64(row.get::<_, i64>(8).map_err(|e| e.to_string())?);
         let cost: f64 = row.get(9).map_err(|e| e.to_string())?;
+        let cost_from_provider: i64 = row.get(10).map_err(|e| e.to_string())?;
         let cost = if cost.is_finite() && cost > 0.0 {
             cost
         } else {
@@ -1198,7 +1200,7 @@ fn aggregate_breakdowns(
             .saturating_add(output)
             .saturating_add(cache_read)
             .saturating_add(cache_write);
-        if cost <= 0.0 && total_tok > 0 {
+        if cost_from_provider == 0 && cost <= 0.0 && total_tok > 0 {
             snap.unpriced_calls = snap.unpriced_calls.saturating_add(1);
         }
 
@@ -2069,6 +2071,37 @@ mod tests {
         assert!(corrupt.db_exists);
         assert!(corrupt.db_error.is_some());
         assert_eq!(fs::read(budget_db_file(&dir)).unwrap(), junk);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_reported_zero_cost_does_not_count_as_unpriced() {
+        let dir = temp_dir("provider-zero-cost");
+        let db_path = budget_db_file(&dir);
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(TEST_SCHEMA_SQL).unwrap();
+
+        let now = ts("2026-12-15T12:00:00Z");
+        // Provider explicitly reported $0.00 (cost_from_provider = 1) -> NOT unpriced
+        conn.execute(
+            "INSERT INTO spend_events (timestamp_ms, provider_id, model_id, is_subscription, origin, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_from_provider)
+             VALUES (?1, 'openrouter', 'free-tier', 0, 'interactive', 1000, 300, 0, 0, 0.0, 1)",
+            rusqlite::params![ts("2026-12-15T10:00:00Z")],
+        ).unwrap();
+        // Model lacked pricing metadata (cost_from_provider = 0) -> IS unpriced
+        conn.execute(
+            "INSERT INTO spend_events (timestamp_ms, provider_id, model_id, is_subscription, origin, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_from_provider)
+             VALUES (?1, 'local', 'custom-model', 0, 'interactive', 1000, 300, 0, 0, 0.0, 0)",
+            rusqlite::params![ts("2026-12-15T11:00:00Z")],
+        ).unwrap();
+        drop(conn);
+
+        let snap = load_dashboard(&dir, BudgetTimeRange::All, now);
+        assert_eq!(
+            snap.unpriced_calls, 1,
+            "cost_from_provider = 1 must not trigger unpriced model warning"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
