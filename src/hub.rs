@@ -1374,6 +1374,17 @@ impl HubView {
                     cx.notify();
                 }
             }
+            HubCommand::NotifyProvidersChanged(key) => {
+                let chats: Vec<_> = self
+                    .workspaces
+                    .iter()
+                    .filter(|entry| self.setup_key(&entry.path, cx) == key)
+                    .flat_map(|entry| entry.chats.iter().map(|chat| chat.view.clone()))
+                    .collect();
+                for chat in chats {
+                    chat.update(cx, |chat, cx| chat.refresh_available_models(cx));
+                }
+            }
             HubCommand::FocusMainWindow => {
                 window.activate_window();
                 cx.activate(true);

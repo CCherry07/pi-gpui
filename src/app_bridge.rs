@@ -284,6 +284,7 @@ pub enum HubCommand {
     },
     ReconnectMachine(String),
     RestoreHiddenSessions,
+    NotifyProvidersChanged(SetupKey),
     FocusMainWindow,
 }
 

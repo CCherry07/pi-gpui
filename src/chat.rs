@@ -4639,6 +4639,13 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Re-fetches available models from the running `pi` process (e.g. after editing `models.json`).
+    pub fn refresh_available_models(&mut self, cx: &mut Context<Self>) {
+        self.available_models = None;
+        self.send_all(vec![json!({ "type": "get_available_models" })]);
+        cx.notify();
+    }
+
     fn dismiss_model_picker(
         &mut self,
         _: &DismissModelPicker,
