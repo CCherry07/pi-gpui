@@ -7,6 +7,7 @@ pub mod nav;
 pub mod tabs;
 pub mod theme_popover;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -64,6 +65,12 @@ pub struct SettingsWindow {
     pub code_font_input: Entity<TextInput>,
     pub custom_editor_input: Entity<TextInput>,
     pub shortcuts_filter_input: Entity<TextInput>,
+    pub new_setup_name: Entity<TextInput>,
+    pub new_setup_exec: Entity<TextInput>,
+    pub new_setup_agent_dir: Entity<TextInput>,
+    pub local_setup_fields: HashMap<String, (Entity<TextInput>, Entity<TextInput>)>,
+    pub show_update_log: bool,
+    pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
     pub agent_defaults_cache: Option<(Option<PathBuf>, Result<crate::pi_config::defaults::AgentDefaults, String>)>,
     pub needs_reload_banner: bool,
@@ -109,6 +116,12 @@ impl SettingsWindow {
         let shortcuts_filter_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-shortcuts-filter-placeholder"), cx)
         });
+        let new_setup_name =
+            cx.new(|cx| TextInput::single_line(t!("settings-setup-name-placeholder"), cx));
+        let new_setup_exec =
+            cx.new(|cx| TextInput::single_line(t!("settings-setup-exec-placeholder"), cx));
+        let new_setup_agent_dir =
+            cx.new(|cx| TextInput::single_line(t!("settings-setup-dir-placeholder"), cx));
         let runtime = AppBridge::runtime(cx);
 
         // Pick the active local project's setup if available, otherwise Default (`None`).
@@ -157,6 +170,12 @@ impl SettingsWindow {
             code_font_input,
             custom_editor_input,
             shortcuts_filter_input,
+            new_setup_name,
+            new_setup_exec,
+            new_setup_agent_dir,
+            local_setup_fields: HashMap::new(),
+            show_update_log: false,
+            show_rpc_log: false,
             installed_editors: Vec::new(),
             agent_defaults_cache: None,
             needs_reload_banner: false,
@@ -241,6 +260,91 @@ impl SettingsWindow {
         self.agent_defaults_cache
             .as_ref()
             .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
+    }
+
+    pub fn ensure_local_setup_fields(
+        &mut self,
+        setups: &[crate::setups::PiSetup],
+        cx: &mut Context<Self>,
+    ) {
+        let names: Vec<String> = setups.iter().map(|s| s.name.to_string()).collect();
+        self.local_setup_fields.retain(|k, _| names.contains(k));
+        for setup in setups {
+            let key = setup.name.to_string();
+            self.local_setup_fields.entry(key).or_insert_with(|| {
+                let exec_text = setup
+                    .launch
+                    .executable
+                    .as_ref()
+                    .map(|p| crate::sessions::display_path(p))
+                    .unwrap_or_default();
+                let dir_text = setup
+                    .launch
+                    .agent_dir
+                    .as_ref()
+                    .map(|p| crate::sessions::display_path(p))
+                    .unwrap_or_default();
+                let exec_in = cx.new(|cx| {
+                    let mut input =
+                        TextInput::single_line(t!("settings-setup-exec-placeholder"), cx);
+                    input.set_text(exec_text, cx);
+                    input
+                });
+                let dir_in = cx.new(|cx| {
+                    let mut input =
+                        TextInput::single_line(t!("settings-setup-dir-placeholder"), cx);
+                    input.set_text(dir_text, cx);
+                    input
+                });
+                (exec_in, dir_in)
+            });
+        }
+    }
+
+    pub fn commit_local_setup_fields(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some((exec_in, dir_in)) = self.local_setup_fields.get(name) else {
+            return;
+        };
+        let exec_raw = exec_in.read(cx).text().trim().to_string();
+        let dir_raw = dir_in.read(cx).text().trim().to_string();
+        let mut setups = Settings::get(cx).pi_setups.clone();
+        if let Some(target) = setups.iter_mut().find(|s| s.name.as_ref() == name) {
+            target.launch.executable = (!exec_raw.is_empty()).then(|| crate::setups::expand(&exec_raw));
+            target.launch.agent_dir = (!dir_raw.is_empty()).then(|| crate::setups::expand(&dir_raw));
+            crate::settings::set(cx, "pi_setups", crate::setups::to_json(&setups));
+        }
+    }
+
+    pub fn add_local_setup(&mut self, cx: &mut Context<Self>) {
+        let raw_name = self.new_setup_name.read(cx).text().to_string();
+        let raw_exec = self.new_setup_exec.read(cx).text().trim().to_string();
+        let raw_dir = self.new_setup_agent_dir.read(cx).text().trim().to_string();
+        let mut setups = Settings::get(cx).pi_setups.clone();
+        let name = match tabs::pi_setups::validate_setup_name(&raw_name, &setups, None) {
+            Ok(name) => name,
+            Err(err) => {
+                self.notice = Some((err, Color::Warning));
+                cx.notify();
+                return;
+            }
+        };
+        setups.push(crate::setups::PiSetup {
+            name: name.into(),
+            launch: Launch {
+                executable: (!raw_exec.is_empty()).then(|| crate::setups::expand(&raw_exec)),
+                agent_dir: (!raw_dir.is_empty()).then(|| crate::setups::expand(&raw_dir)),
+                env: Vec::new(),
+                args: Vec::new(),
+                host: None,
+            },
+            projects: Vec::new(),
+        });
+        crate::settings::set(cx, "pi_setups", crate::setups::to_json(&setups));
+        self.new_setup_name.update(cx, |i, cx| i.clear(cx));
+        self.new_setup_exec.update(cx, |i, cx| i.clear(cx));
+        self.new_setup_agent_dir.update(cx, |i, cx| i.clear(cx));
+        self.notice = None;
+        cx.notify();
     }
 
     pub fn select_tab(

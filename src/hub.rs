@@ -581,7 +581,7 @@ impl HubView {
                 this.setups_changed(cx);
                 this.sync_remote_projects(cx);
             }
-            this.ensure_setup_fields(cx);
+            this.sync_runtime_registry(cx);
             this.ensure_remote_fields(cx);
             cx.notify();
         })
@@ -4771,9 +4771,6 @@ impl HubView {
         });
 
         let mut sections: Vec<AnyElement> = Vec::new();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.render_setups(cx));
-        sections.push(section(t!("setups-title").into(), rows, cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_remote_setups(cx));
         sections.push(section(t!("remote-title").into(), rows, cx));

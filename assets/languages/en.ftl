@@ -1633,6 +1633,43 @@ shortcuts-reject-permission = Reject Tool Call
 settings-more-appearance = More Appearance Settings…
 sidebar-theme-tooltip = Quick Theme Switcher
 
+## Pi & Setups Tab
+
+settings-setup-name-empty = Setup name cannot be empty.
+settings-setup-name-placeholder = Setup name
+settings-setup-exec-placeholder = Optional pi executable path
+settings-setup-dir-placeholder = Optional agent_dir path
+settings-setup-projects-count = { $count ->
+    [one] 1 project
+   *[other] { $count } projects
+}
+settings-local-setups-about = Local Pi executables and agent directories. Edit paths inline and press Enter or blur to save.
+settings-checking = Checking…
+settings-update-pi-to = Update to v{ $version }
+settings-update-extensions = Update Extensions
+settings-update-extensions-count = Update { $count } Extensions
+settings-update-log-ok = Last update succeeded
+settings-update-log-failed = Last update failed
+settings-view-update-log = View Update Log
+settings-hide-log = Hide Log
+settings-add-setup = Add Setup
+settings-remove = Remove
+settings-trust-about = Project trust decisions stored in trust.json for the selected setup.
+settings-trust-empty = No saved project trust decisions for this setup yet.
+settings-trusted = Trusted
+settings-untrusted = Untrusted
+settings-trust-action = Trust
+settings-untrust-action = Untrust
+settings-forget-trust = Forget decision
+settings-diagnostics-about = Inspect local Pi configuration files and record live JSON-RPC traffic.
+settings-reveal-only = Reveal only
+settings-rpc-recording = Record JSON-RPC Payloads
+settings-rpc-recording-about = Capture up to 200 recent inbound and outbound RPC messages in memory for troubleshooting.
+settings-view-payload-log = View Payload Log
+settings-clear = Clear
+settings-rpc-log-empty = No RPC payloads recorded yet. Enable recording and interact with a session.
+
+
 
 
 

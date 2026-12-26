@@ -1496,6 +1496,40 @@ shortcuts-reject-permission = 拒绝工具调用
 settings-more-appearance = 更多外观设置…
 sidebar-theme-tooltip = 快速切换主题
 
+## Pi 与多环境页
+
+settings-setup-name-empty = 环境名称不能为空。
+settings-setup-name-placeholder = 环境名称
+settings-setup-exec-placeholder = 可选 pi 可执行文件路径
+settings-setup-dir-placeholder = 可选 agent_dir 目录路径
+settings-setup-projects-count = { $count } 个项目
+settings-local-setups-about = 本地 Pi 可执行文件与配置目录。行内编辑路径后按回车或失焦自动保存。
+settings-checking = 检查中…
+settings-update-pi-to = 更新至 v{ $version }
+settings-update-extensions = 更新扩展包
+settings-update-extensions-count = 更新 { $count } 个扩展包
+settings-update-log-ok = 上次更新成功
+settings-update-log-failed = 上次更新失败
+settings-view-update-log = 查看更新日志
+settings-hide-log = 收起日志
+settings-add-setup = 添加环境
+settings-remove = 移除
+settings-trust-about = 当前环境 trust.json 中保存的项目信任决策。
+settings-trust-empty = 当前环境尚未保存任何项目信任决策。
+settings-trusted = 已信任
+settings-untrusted = 不信任
+settings-trust-action = 信任
+settings-untrust-action = 取消信任
+settings-forget-trust = 忘记记录
+settings-diagnostics-about = 预览本地 Pi 配置文件并按需录制实时 JSON-RPC 通信负载。
+settings-reveal-only = 仅在访达中显示
+settings-rpc-recording = 录制 JSON-RPC 负载
+settings-rpc-recording-about = 在内存中保留最近 200 条收发 RPC 消息用于排查问题。
+settings-view-payload-log = 查看负载日志
+settings-clear = 清空
+settings-rpc-log-empty = 尚未录制到 RPC 负载。请开启录制后在会话中发送一条消息。
+
+
 
 
 
