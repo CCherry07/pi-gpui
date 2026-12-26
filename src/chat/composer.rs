@@ -330,6 +330,7 @@ impl ChatView {
                     )
                     .gap(px(6.))
                     .children(activity_line)
+                    .children(self.render_queue(cx))
                     .children(unified_tray)
                     .child(outer_cradle),
             )

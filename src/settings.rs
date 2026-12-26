@@ -112,6 +112,10 @@ const DEFAULT_FILE: &str = r#"// Pi Code settings.
   // or "pane" in a pane of their own next to the main area.
   "file_tabs": "tabs",
 
+  // The bar at the bottom of the window with the model, its context and the
+  // limits of the plan: "show" or "hide".
+  "status_bar": "show",
+
   // Widest the messages and the message field get, in pixels, or "full" to
   // use the whole width of the window.
   "content_max_width": 820,
@@ -233,6 +237,7 @@ pub struct Settings {
     pub scrollbar: ScrollbarShow,
     pub file_tabs: FileTabsPlacement,
     pub thinking_display: ThinkingDisplayMode,
+    pub status_bar: StatusBar,
     pub auto_update: AutoUpdate,
     pub notifications_enabled: bool,
     pub external_editor: String,
@@ -284,6 +289,7 @@ impl Default for Settings {
             scrollbar: ScrollbarShow::System,
             file_tabs: FileTabsPlacement::Tabs,
             thinking_display: ThinkingDisplayMode::Summary,
+            status_bar: StatusBar::Show,
             auto_update: AutoUpdate::Auto,
             notifications_enabled: false,
             external_editor: "auto".to_string(),
@@ -387,6 +393,10 @@ impl Settings {
                 .as_str()
                 .and_then(ThinkingDisplayMode::from_setting)
                 .unwrap_or(defaults.thinking_display),
+            status_bar: value["status_bar"]
+                .as_str()
+                .and_then(StatusBar::from_setting)
+                .unwrap_or(defaults.status_bar),
             auto_update: value["auto_update"]
                 .as_str()
                 .and_then(AutoUpdate::from_setting)
@@ -873,6 +883,37 @@ impl ThinkingDisplayMode {
             Self::Hidden => t!("settings-thinking-hidden"),
             Self::Summary => t!("settings-thinking-summary"),
             Self::Expanded => t!("settings-thinking-expanded"),
+        }
+    }
+}
+
+/// The bar at the bottom of the window (`"status_bar"` in settings.json).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusBar {
+    Show,
+    Hide,
+}
+
+impl StatusBar {
+    pub const OPTIONS: [Self; 2] = [Self::Show, Self::Hide];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Hide => "hide",
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Show => t!("settings-status-bar-show"),
+            Self::Hide => t!("settings-status-bar-hide"),
         }
     }
 }

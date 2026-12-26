@@ -269,10 +269,25 @@ chat-no-models-match = 没有匹配的模型
 chat-thinking-level = 思考
 chat-change-model = 切换模型
 chat-to-stop = 停止
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = 加入队列
 chat-steer-the-run = 引导当前运行
+chat-queued-header = 排队中 ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = 排队中 ({ $count })，将在你的下一条消息之后发送
+chat-queue-steer-now = 立即插话引导
+chat-queue-send-now = 立即发送
+chat-queue-edit = 编辑排队消息
+chat-queue-remove = 从队列移除
 chat-send = 发送
+chat-bash-already-running = 已有一条 Shell 命令正在运行，请先按 Esc 停止。
+chat-bash-cancelled = 命令已取消。
+chat-bash-exit-code = 退出代码 { $code }
+chat-run-shell-command = 运行 Shell 命令
 chat-stop = 停止
 chat-compact-context = 压缩上下文
+chat-attach-files = 附加文件或文件夹
+chat-attach-prompt = 附加
 chat-loading-session-history = 正在加载会话历史…
 chat-ready = 就绪
 chat-empty-hint = 在下方描述任务，按 Enter 发送给 pi。
@@ -541,6 +556,14 @@ changes-title = 工作区与 HEAD 的差异
 changes-refresh = 刷新
 changes-could-not-run-git = 无法运行 git：{ $error }
 changes-git-exited-with = git 已退出：{ $status }
+changes-review-add-comment = 在此行添加审查意见
+changes-review-clear = 清空所有审查意见
+changes-review-comment-placeholder = 输入要发送给智能体的审查意见…
+changes-review-count = { $count } 条审查意见
+changes-review-delete = 删除意见
+changes-review-edit = 编辑意见
+changes-review-save = 保存
+changes-review-send = 发送给智能体
 
 ## The Files panel
 
@@ -640,6 +663,10 @@ settings-file-tabs = 文件标签页
 settings-file-tabs-about = 从文件面板打开的文件显示在哪里。
 settings-file-tabs-tabs = 标签页
 settings-file-tabs-pane = 侧边窗格
+settings-status-bar = 状态栏
+settings-status-bar-about = 窗口底部的状态栏，显示模型、上下文和套餐限额。
+settings-status-bar-show = 显示
+settings-status-bar-hide = 隐藏
 settings-fonts = 字体
 settings-interface-font = 界面字体
 settings-interface-font-about = 整个界面使用的字体。".SystemUIFont" 表示系统字体。
@@ -813,6 +840,16 @@ until-hours = { $hours } 小时 { $minutes } 分钟
 until-days = { $days } 天 { $hours } 小时
 # The limits of a subscription plan.
 limit-weekly = 每周限额
+limit-monthly = 每月限额
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = 月度
+status-limit-weekly = 每周
+status-limit-daily = 每日
+status-limit-hours = { $hours } 小时
+status-usage-context = 上下文 { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = 本地
+status-usage-tooltip = 点击查看详情
 limit-daily = 每日限额
 limit-hours = { $hours } 小时限额
 limit-minutes = { $minutes } 分钟限额
@@ -871,6 +908,30 @@ remote-folder-placeholder = 那台机器上的文件夹
 remote-folder-title = 在 { $name } 上添加项目
 # In place of the version in the sidebar; very little room.
 remote-no-pi = 没有 pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = 这台机器的状态、会话和更新
+# Under a number: how many pi processes there do this.
+machine-panel-working = 工作中
+machine-panel-asking = 等待你回复
+machine-panel-idle = 空闲
+machine-panel-system = 系统
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = 已运行
+# Busy cores on average over the last minute.
+machine-panel-load = 负载
+machine-panel-load-of = { $load } / { $cores } 核
+machine-panel-memory = 已用内存
+machine-panel-disk-free = 磁盘可用
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } / { $total }
+machine-panel-days = { $days } 天 { $hours } 小时
+machine-panel-hours = { $hours } 小时 { $minutes } 分钟
+machine-panel-minutes = { $minutes } 分钟
+machine-panel-check = 检查更新
+machine-panel-reload = 重新加载 pi
+machine-panel-old-helper = 这台机器上的辅助程序来自旧版应用。在没有任何工作进行时点击“重新加载 pi”，即可替换它。
+
 remote-not-a-folder = 这不是文件夹。
 remote-offline-title = 未连接到 { $host }
 remote-chip-offline = { $host }：未连接
@@ -884,6 +945,7 @@ remote-upload-too-big = { $file } 太大，无法附加。最多可将 100 MB �
 # Above the message field while the connection is lost.
 remote-chat-offline = 连接已断开。pi 在 { $host } 上继续工作；正在重新连接…
 remote-chat-sending = 正在发送
+remote-chat-cut-off = 连接断开期间 pi 在完成之前停止了。告诉它继续即可。
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = 未连接到 { $host }：{ $reason }
@@ -966,8 +1028,6 @@ chat-queue-header = 已排队 { $count } 条消息
 chat-queue-steer-badge = 插队
 chat-queue-followup-badge = 后续
 chat-queue-clear = 清空队列
-chat-queue-edit = 编辑
-chat-queue-steer-now = 立即插队
 chat-plan-ready = 方案已就绪
 chat-plan-keep-planning = 继续规划
 chat-plan-execute-auto = 执行（自动）
@@ -1070,7 +1130,6 @@ terminal-failed = 无法启动终端：{ $error }
 
 chat-landing-headline = 在 { $project } 中要做些什么？
 chat-jump-to-latest = 回到底部
-chat-queue-remove = 从队列移除
 chat-recovery-title = 运行已中断
 chat-recovery-default-summary = 上一次运行尚未完成即中断。
 chat-recovery-unresolved-tools = 上一次运行有 { $count } 个未完成的工具调用

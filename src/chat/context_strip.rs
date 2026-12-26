@@ -271,7 +271,7 @@ impl ChatView {
         if matches!(self.connection, Connection::Ready(_))
             && let Some((sent, kept, images)) = self.pending_first_send.take()
         {
-            self.send_message(sent, kept, images, cx);
+            self.send_message(sent, kept, images, Origin::Composer, cx);
         }
     }
 

@@ -105,7 +105,7 @@ impl ChatView {
         let raw = text.to_string();
         let images = images.clone();
         let (sent, kept) = slash::with_skills(&raw, &self.slash_commands);
-        self.send_message(sent, kept, images, cx);
+        self.send_message(sent, kept, images, Origin::Composer, cx);
     }
 
     /// Switches to a sibling branch (`delta = -1` for previous, `+1` for next)

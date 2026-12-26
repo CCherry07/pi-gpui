@@ -268,6 +268,7 @@ pub fn rebind_all_keys(cx: &mut App) {
     chat::bind_keys(cx);
     file_tree::bind_keys(cx);
     file_view::bind_keys(cx);
+    diff::bind_keys(cx);
     hub::bind_keys(cx);
     settings_ui::bind_keys(cx);
     cx.bind_keys([

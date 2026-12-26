@@ -387,7 +387,7 @@ impl ChatView {
         self.plan_ready = false;
         self.select_permission_mode(target_mode, cx);
         let prompt = t!("chat-plan-execute-prompt");
-        self.send_message(prompt.clone(), prompt, Vec::new(), cx);
+        self.send_message(prompt.clone(), prompt, Vec::new(), Origin::Composer, cx);
     }
 
     pub(super) fn has_urgent_tray_prompt(&self) -> bool {

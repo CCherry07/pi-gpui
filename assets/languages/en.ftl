@@ -292,10 +292,25 @@ chat-no-models-match = No models match
 chat-thinking-level = Thinking
 chat-change-model = Change model
 chat-to-stop = to stop
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = to queue
 chat-steer-the-run = Steer the run
+chat-queued-header = Queued ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = Queued ({ $count }), sent after your next message
+chat-queue-steer-now = Steer now
+chat-queue-send-now = Send now
+chat-queue-edit = Edit queued message
+chat-queue-remove = Remove from queue
 chat-send = Send
+chat-bash-already-running = A shell command is already running. Press Esc to stop it first.
+chat-bash-cancelled = Command cancelled.
+chat-bash-exit-code = Exited with code { $code }
+chat-run-shell-command = Run shell command
 chat-stop = Stop
 chat-compact-context = Compact context
+chat-attach-files = Attach files or folders
+chat-attach-prompt = Attach
 chat-loading-session-history = Loading session history…
 chat-ready = Ready
 chat-empty-hint = Describe a task below. Enter sends it to pi.
@@ -590,6 +605,18 @@ changes-title = Working tree against HEAD
 changes-refresh = Refresh
 changes-could-not-run-git = could not run git: { $error }
 changes-git-exited-with = git exited with { $status }
+changes-review-add-comment = Add review comment on this line
+changes-review-clear = Clear all review comments
+changes-review-comment-placeholder = Write a review comment for the agent…
+changes-review-count =
+    { $count ->
+        [one] 1 review comment
+       *[other] { $count } review comments
+    }
+changes-review-delete = Delete comment
+changes-review-edit = Edit comment
+changes-review-save = Save
+changes-review-send = Send to agent
 
 ## The Files panel
 
@@ -695,6 +722,10 @@ settings-file-tabs = File tabs
 settings-file-tabs-about = Where files from the Files panel open.
 settings-file-tabs-tabs = Tabs
 settings-file-tabs-pane = Side pane
+settings-status-bar = Status bar
+settings-status-bar-about = The bar at the bottom with the model, its context and the limits of your plan.
+settings-status-bar-show = Show
+settings-status-bar-hide = Hide
 settings-fonts = Fonts
 settings-interface-font = Interface font
 settings-interface-font-about = Font family of the whole interface. ".SystemUIFont" is the system font.
@@ -887,6 +918,16 @@ until-hours = { $hours } hr { $minutes } min
 until-days = { $days } d { $hours } h
 # The limits of a subscription plan.
 limit-weekly = weekly limit
+limit-monthly = monthly limit
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = Monthly
+status-limit-weekly = Weekly
+status-limit-daily = Daily
+status-limit-hours = { $hours }h
+status-usage-context = Context { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = Local
+status-usage-tooltip = Click for the details
 limit-daily = daily limit
 limit-hours = { $hours }-hour limit
 limit-minutes = { $minutes }-minute limit
@@ -948,6 +989,30 @@ remote-folder-placeholder = Folder on that machine
 remote-folder-title = Add a project on { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = no pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Status, sessions and updates of this machine
+# Under a number: how many pi processes there do this.
+machine-panel-working = Working
+machine-panel-asking = Waiting for you
+machine-panel-idle = Idle
+machine-panel-system = System
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Running for
+# Busy cores on average over the last minute.
+machine-panel-load = Load
+machine-panel-load-of = { $load } of { $cores } cores
+machine-panel-memory = Memory used
+machine-panel-disk-free = Disk free
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } of { $total }
+machine-panel-days = { $days } d { $hours } h
+machine-panel-hours = { $hours } h { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Check for updates
+machine-panel-reload = Reload pi
+machine-panel-old-helper = The helper on this machine is from an older version of the app. It is replaced when you press Reload pi while nothing is working here.
+
 remote-not-a-folder = That is not a folder.
 remote-offline-title = No connection to { $host }
 remote-chip-offline = { $host }: no connection
@@ -961,6 +1026,7 @@ remote-upload-too-big = { $file } is too big to attach. Files up to 100 MB can b
 # Above the message field while the connection is lost.
 remote-chat-offline = No connection. pi goes on working on { $host }; connecting again…
 remote-chat-sending = Sending
+remote-chat-cut-off = pi stopped while there was no connection, before it was done. Tell it to go on.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = No connection to { $host }: { $reason }
@@ -1046,8 +1112,6 @@ chat-queue-header = { $count ->
 chat-queue-steer-badge = Steer
 chat-queue-followup-badge = Follow-up
 chat-queue-clear = Clear all
-chat-queue-edit = Edit
-chat-queue-steer-now = Steer now
 chat-plan-ready = Plan ready
 chat-plan-keep-planning = Keep Planning
 chat-plan-execute-auto = Execute (Auto)
@@ -1183,7 +1247,6 @@ terminal-failed = Could not start shell: { $error }
 
 chat-landing-headline = What should we build in { $project }?
 chat-jump-to-latest = Jump to latest
-chat-queue-remove = Remove from queue
 chat-recovery-title = Run interrupted
 chat-recovery-default-summary = Previous run stopped before finishing.
 chat-recovery-unresolved-tools = { $count ->

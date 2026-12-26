@@ -281,10 +281,25 @@ chat-no-models-match = Nenhum modelo corresponde
 chat-thinking-level = Raciocínio
 chat-change-model = Trocar de modelo
 chat-to-stop = para parar
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = para enfileirar
 chat-steer-the-run = Direcionar o trabalho
+chat-queued-header = Na fila ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = Na fila ({ $count }), envio após sua próxima mensagem
+chat-queue-steer-now = Direcionar agora
+chat-queue-send-now = Enviar agora
+chat-queue-edit = Editar mensagem na fila
+chat-queue-remove = Remover da fila
 chat-send = Enviar
+chat-bash-already-running = Um comando de shell já está em execução. Pressione Esc para pará-lo primeiro.
+chat-bash-cancelled = Comando cancelado.
+chat-bash-exit-code = Finalizado com código { $code }
+chat-run-shell-command = Executar comando de shell
 chat-stop = Parar
 chat-compact-context = Compactar o contexto
+chat-attach-files = Anexar arquivos ou pastas
+chat-attach-prompt = Anexar
 chat-loading-session-history = Carregando o histórico da sessão…
 chat-ready = Pronto
 chat-empty-hint = Descreva uma tarefa abaixo. Enter envia para o pi.
@@ -570,6 +585,18 @@ changes-title = Árvore de trabalho em relação ao HEAD
 changes-refresh = Atualizar
 changes-could-not-run-git = não foi possível rodar o git: { $error }
 changes-git-exited-with = o git encerrou com { $status }
+changes-review-add-comment = Adicionar comentário de revisão nesta linha
+changes-review-clear = Limpar todos os comentários
+changes-review-comment-placeholder = Escreva um comentário de revisão para o agente…
+changes-review-count =
+    { $count ->
+        [one] 1 comentário de revisão
+       *[other] { $count } comentários de revisão
+    }
+changes-review-delete = Excluir comentário
+changes-review-edit = Editar comentário
+changes-review-save = Salvar
+changes-review-send = Enviar ao agente
 
 ## The Files panel
 
@@ -675,6 +702,10 @@ settings-file-tabs = Abas de arquivos
 settings-file-tabs-about = Onde abrem os arquivos do painel Arquivos.
 settings-file-tabs-tabs = Abas
 settings-file-tabs-pane = Painel lateral
+settings-status-bar = Barra de status
+settings-status-bar-about = A barra inferior com o modelo, o contexto e os limites do seu plano.
+settings-status-bar-show = Mostrar
+settings-status-bar-hide = Ocultar
 settings-fonts = Fontes
 settings-interface-font = Fonte da interface
 settings-interface-font-about = Família de fonte de toda a interface. ".SystemUIFont" é a do sistema.
@@ -867,6 +898,16 @@ until-hours = { $hours } h { $minutes } min
 until-days = { $days } d { $hours } h
 # The limits of a subscription plan.
 limit-weekly = limite semanal
+limit-monthly = limite mensal
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = Mensal
+status-limit-weekly = Semanal
+status-limit-daily = Diário
+status-limit-hours = { $hours } h
+status-usage-context = Contexto { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = Local
+status-usage-tooltip = Clique para ver os detalhes
 limit-daily = limite diário
 limit-hours = limite de { $hours } horas
 limit-minutes = limite de { $minutes } minutos
@@ -928,6 +969,30 @@ remote-folder-placeholder = Pasta nessa máquina
 remote-folder-title = Adicionar um projeto em { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = sem pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Estado, sessões e atualizações desta máquina
+# Under a number: how many pi processes there do this.
+machine-panel-working = Trabalhando
+machine-panel-asking = Esperam você
+machine-panel-idle = Ociosas
+machine-panel-system = Sistema
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Ligada há
+# Busy cores on average over the last minute.
+machine-panel-load = Carga
+machine-panel-load-of = { $load } de { $cores } núcleos
+machine-panel-memory = Memória em uso
+machine-panel-disk-free = Livre no disco
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } de { $total }
+machine-panel-days = { $days } d { $hours } h
+machine-panel-hours = { $hours } h { $minutes } min
+machine-panel-minutes = { $minutes } min
+machine-panel-check = Buscar atualizações
+machine-panel-reload = Recarregar o pi
+machine-panel-old-helper = O programa auxiliar desta máquina é de uma versão mais antiga do app. Ele é substituído quando você clica em “Recarregar o pi” e nada está trabalhando aqui.
+
 remote-not-a-folder = Isso não é uma pasta.
 remote-offline-title = Sem conexão com { $host }
 remote-chip-offline = { $host }: sem conexão
@@ -941,6 +1006,7 @@ remote-upload-too-big = { $file } é grande demais. Arquivos de até 100 MB pode
 # Above the message field while the connection is lost.
 remote-chat-offline = Sem conexão. O pi continua trabalhando em { $host }; conectando novamente…
 remote-chat-sending = Enviando
+remote-chat-cut-off = O pi parou enquanto não havia conexão, antes de terminar. Diga a ele para continuar.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Sem conexão com { $host }: { $reason }

@@ -969,7 +969,8 @@ pub fn kill_process_tree(child: &mut std::process::Child) -> std::io::Result<()>
     child.kill()
 }
 
-/// Asks for one or more folders with the system open panel.
+/// Asks for one or more folders, or with `files` for files too, with the
+/// system open panel.
 ///
 /// gpui builds a new `NSOpenPanel` for every prompt, and building one blocks
 /// the main thread while AppKit connects to its out-of-process panel service
@@ -978,7 +979,10 @@ pub fn kill_process_tree(child: &mut std::process::Child) -> std::io::Result<()>
 ///
 /// Must not be polled while gpui is mid-update: call it from a spawned task.
 #[cfg(target_os = "macos")]
-pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+pub async fn pick_paths(
+    prompt: String,
+    files: bool,
+) -> Result<Option<Vec<std::path::PathBuf>>, String> {
     use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString};
 
@@ -1014,7 +1018,7 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
             return Ok(None);
         }
         let _: () = msg_send![panel, setCanChooseDirectories: Bool::YES];
-        let _: () = msg_send![panel, setCanChooseFiles: Bool::NO];
+        let _: () = msg_send![panel, setCanChooseFiles: if files { Bool::YES } else { Bool::NO }];
         let _: () = msg_send![panel, setAllowsMultipleSelection: Bool::YES];
         let _: () = msg_send![panel, setCanCreateDirectories: Bool::YES];
         let _: () = msg_send![panel, setResolvesAliases: Bool::NO];

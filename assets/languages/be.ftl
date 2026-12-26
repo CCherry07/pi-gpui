@@ -283,10 +283,25 @@ chat-no-models-match = Адпаведных мадэлей няма
 chat-thinking-level = Разважанне
 chat-change-model = Змяніць мадэль
 chat-to-stop = спыніць
+# Next to the keys, like "to stop": the message waits until pi is done.
+chat-to-queue = у чаргу
 chat-steer-the-run = Скарэкціраваць працу
+chat-queued-header = У чарзе ({ $count })
+# After a run was stopped or failed: nothing is sent by itself until then.
+chat-queue-held = У чарзе ({ $count }), пойдуць пасля вашага наступнага паведамлення
+chat-queue-steer-now = Накіраваць зараз
+chat-queue-send-now = Адправіць зараз
+chat-queue-edit = Рэдагаваць паведамленне ў чарзе
+chat-queue-remove = Выдаліць з чаргі
 chat-send = Адправіць
+chat-bash-already-running = Каманда абалонкі ўжо выконваецца. Спачатку націсніце Esc, каб спыніць яе.
+chat-bash-cancelled = Каманда скасавана.
+chat-bash-exit-code = Завершана з кодам { $code }
+chat-run-shell-command = Выканаць каманду абалонкі
 chat-stop = Спыніць
 chat-compact-context = Сціснуць кантэкст
+chat-attach-files = Прымацаваць файлы або папкі
+chat-attach-prompt = Прымацаваць
 chat-loading-session-history = Загрузка гісторыі сесіі…
 chat-ready = Гатова
 chat-empty-hint = Апішыце задачу ніжэй. Enter адправіць яе pi.
@@ -581,6 +596,14 @@ changes-title = Працоўнае дрэва адносна HEAD
 changes-refresh = Абнавіць
 changes-could-not-run-git = не ўдалося запусціць git: { $error }
 changes-git-exited-with = git завяршыўся: { $status }
+changes-review-add-comment = Дадаць каментарый рэўю да гэтага радка
+changes-review-clear = Ачысціць усе каментарыі
+changes-review-comment-placeholder = Напішыце каментарый рэўю для агента…
+changes-review-count = Каментарыяў: { $count }
+changes-review-delete = Выдаліць каментарый
+changes-review-edit = Рэдагаваць каментарый
+changes-review-save = Захаваць
+changes-review-send = Адправіць агенту
 
 ## The Files panel
 
@@ -688,6 +711,10 @@ settings-file-tabs = Укладкі файлаў
 settings-file-tabs-about = Дзе адкрываюцца файлы з панэлі файлаў.
 settings-file-tabs-tabs = Укладкі
 settings-file-tabs-pane = Бакавая панэль
+settings-status-bar = Ніжні радок
+settings-status-bar-about = Радок унізе акна: мадэль, яе кантэкст і ліміты падпіскі.
+settings-status-bar-show = Паказваць
+settings-status-bar-hide = Схаваць
 settings-fonts = Шрыфты
 settings-interface-font = Шрыфт інтэрфейсу
 settings-interface-font-about = Шрыфт усяго інтэрфейсу. ".SystemUIFont" азначае сістэмны шрыфт.
@@ -881,6 +908,16 @@ until-hours = { $hours } г { $minutes } хв
 until-days = { $days } д { $hours } г
 # The limits of a subscription plan.
 limit-weekly = тыднёвы ліміт
+limit-monthly = месячны ліміт
+# In the bar at the bottom of the window; very little room.
+status-limit-monthly = Месяц
+status-limit-weekly = Тыдзень
+status-limit-daily = Дзень
+status-limit-hours = { $hours } гадз
+status-usage-context = Кантэкст { $percent }%
+# In place of the cost: the model runs on this computer.
+status-usage-local = Лакальная
+status-usage-tooltip = Націсніце, каб убачыць падрабязнасці
 limit-daily = дзённы ліміт
 limit-hours = ліміт на { $hours } г
 limit-minutes = ліміт на { $minutes } хв
@@ -943,6 +980,30 @@ remote-folder-placeholder = Папка на той машыне
 remote-folder-title = Дадаць праект на { $name }
 # In place of the version in the sidebar; very little room.
 remote-no-pi = няма pi
+
+# The panel of a machine, opened from its row in the sidebar.
+machine-panel-open = Стан, сесіі і абнаўленні гэтай машыны
+# Under a number: how many pi processes there do this.
+machine-panel-working = Працуюць
+machine-panel-asking = Чакаюць вас
+machine-panel-idle = Прастойваюць
+machine-panel-system = Сістэма
+# Since when the machine is on; the value is one of the three times below.
+machine-panel-uptime = Працуе ўжо
+# Busy cores on average over the last minute.
+machine-panel-load = Нагрузка
+machine-panel-load-of = { $load } з { $cores } ядраў
+machine-panel-memory = Занята памяці
+machine-panel-disk-free = Вольна на дыску
+# An amount of memory or disk, like "8 GB of 16 GB".
+machine-panel-of = { $part } з { $total }
+machine-panel-days = { $days } д { $hours } гадз
+machine-panel-hours = { $hours } гадз { $minutes } хв
+machine-panel-minutes = { $minutes } хв
+machine-panel-check = Праверыць абнаўленні
+machine-panel-reload = Перазагрузіць pi
+machine-panel-old-helper = Дапаможная праграма на гэтай машыне ад старэйшай версіі праграмы. Яна заменіцца, калі вы націснеце «Перазагрузіць pi» і тут нічога не будзе працаваць.
+
 remote-not-a-folder = Гэта не папка.
 remote-offline-title = Няма сувязі з { $host }
 remote-chip-offline = { $host }: няма сувязі
@@ -956,6 +1017,7 @@ remote-upload-too-big = { $file } завялікі. На іншую машыну
 # Above the message field while the connection is lost.
 remote-chat-offline = Няма сувязі. pi працуе далей на { $host }; падключаемся зноў…
 remote-chat-sending = Адпраўка
+remote-chat-cut-off = pi спыніўся, пакуль не было злучэння, і не паспеў скончыць. Скажыце яму працягваць.
 
 # $reason is a sentence from below or ssh's own words.
 machine-not-connected = Няма сувязі з { $host }: { $reason }
