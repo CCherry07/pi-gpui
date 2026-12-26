@@ -215,6 +215,8 @@ const DEFAULT_FILE: &str = r#"// Pi Code settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: String,
+    pub active_custom_theme: Option<String>,
+    pub theme_overrides: ui_theme::ThemeOverrides,
     /// `"system"` or a language code such as `"uk"` (see `i18n`).
     pub language: String,
     pub ui_font_family: SharedString,
@@ -267,6 +269,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: THEME_SYSTEM.to_string(),
+            active_custom_theme: None,
+            theme_overrides: ui_theme::ThemeOverrides::default(),
             language: crate::i18n::SYSTEM.to_string(),
             ui_font_family: ".SystemUIFont".into(),
             agent_font_size: 14.,
@@ -342,6 +346,12 @@ impl Settings {
                 .map(str::trim)
                 .filter(|theme| !theme.is_empty())
                 .map_or(defaults.theme, str::to_string),
+            active_custom_theme: value["active_custom_theme"]
+                .as_str()
+                .map(str::trim)
+                .filter(|slug| !slug.is_empty())
+                .map(str::to_string),
+            theme_overrides: ui_theme::ThemeOverrides::from_json(&value["theme_overrides"]),
             // Any code: the languages are looked up when it is applied.
             language: text("language", defaults.language.into()).to_string(),
             ui_font_family: text("ui_font_family", defaults.ui_font_family),
@@ -1113,14 +1123,37 @@ pub fn apply_theme_for(appearance: gpui::WindowAppearance, cx: &mut App) {
     let settings = Settings::get(cx).clone();
     crate::chat::RpcPayloadLog::set_recording(settings.record_rpc_payloads);
     let choice = BuiltinTheme::from_setting(&settings.theme);
-    let (name, mut ui_theme) = choice.ui_theme(system_is_dark);
+    let dark = choice.is_dark(system_is_dark);
+    let custom = settings
+        .active_custom_theme
+        .as_deref()
+        .and_then(ui_theme::load_custom_theme);
+    let label_base = custom
+        .as_ref()
+        .map(|theme| theme.name.as_str())
+        .unwrap_or_else(|| ui_theme::preset_label(choice.preset));
+    let name: SharedString = format!("{} {}", label_base, if dark { "Dark" } else { "Light" }).into();
+    let mut ui_theme = ui_theme::build_ui_theme_with_overrides(
+        choice.preset,
+        custom.as_ref(),
+        &settings.theme_overrides,
+        dark,
+    );
     ui_theme.text_scale = settings.ui_font_scale;
     ui_theme.fonts.body = settings.ui_font_family.clone();
     ui_theme.fonts.heading = settings.ui_font_family;
     ui_theme.fonts.mono = settings.buffer_font_family;
     let dark = ui_theme.mode == ui_theme::UiThemeMode::Dark;
     platform::set_app_appearance(dark);
-    ui_theme::install_ui_theme(cx, choice.preset, name, ui_theme);
+    ui_theme::install_ui_theme_with_overrides(
+        cx,
+        choice.preset,
+        custom.as_ref(),
+        &settings.theme_overrides,
+        dark,
+        name,
+        ui_theme,
+    );
 }
 
 /// Writes one setting into the file, keeping the rest of it as it is, and
@@ -1826,5 +1859,30 @@ mod tests {
             parse(&updated).unwrap().transcript_density,
             TranscriptDensity::Compact
         );
+    }
+
+    #[test]
+    fn active_custom_theme_and_theme_overrides_preserve_jsonc_comments() {
+        let raw = r#"{
+            // preserve custom studio comment
+            "theme": "dark:pie",
+            "agent_font_size": 14,
+        }"#;
+        let with_custom = set_top_level_value(raw, "active_custom_theme", &json!("midnight-studio"));
+        let overrides = json!({
+            "light": { "accent": "#0066cc", "background": "not-a-hex" },
+            "dark": { "accent": "#ff55aa", "userBubble": "#1a2b3c" }
+        });
+        let updated = set_top_level_value(&with_custom, "theme_overrides", &overrides);
+        assert!(updated.contains("// preserve custom studio comment"));
+        let parsed = parse(&updated).unwrap();
+        assert_eq!(
+            parsed.active_custom_theme.as_deref(),
+            Some("midnight-studio")
+        );
+        assert_eq!(parsed.theme_overrides.light.accent, Some(0x0066CC));
+        assert_eq!(parsed.theme_overrides.light.background, None); // invalid hex ignored per-field
+        assert_eq!(parsed.theme_overrides.dark.accent, Some(0xFF55AA));
+        assert_eq!(parsed.theme_overrides.dark.user_bubble, Some(0x1A2B3C));
     }
 }

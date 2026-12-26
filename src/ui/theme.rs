@@ -5,8 +5,11 @@
 //! `gpui-base`, and derives [`Theme`] from those exact tokens so every view
 //! across `pi-code` stays 100% palette-consistent without a dual-theme bridge.
 
+use std::path::{Path, PathBuf};
+
 use gpui::{App, Global, Hsla, Rgba, SharedString, rgba};
 pub use gpuicn::{ThemeMode as UiThemeMode, UiTheme};
+use serde_json::{Map, Value};
 
 /// Six-swatch preview colors used by the Appearance preset gallery and the
 /// sidebar theme quick-switcher popover.
@@ -1184,6 +1187,858 @@ pub fn install_ui_theme(cx: &mut App, preset: &str, name: SharedString, ui_theme
     cx.set_global(derived);
 }
 
+/// All 26 Pie semantic color override slots for a single track (Light or Dark).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeModeOverrides {
+    pub background: Option<u32>,
+    pub surface: Option<u32>,
+    pub accent: Option<u32>,
+    pub foreground: Option<u32>,
+    pub user_bubble: Option<u32>,
+    pub diff_added: Option<u32>,
+    pub diff_removed: Option<u32>,
+    pub md_heading: Option<u32>,
+    pub md_link: Option<u32>,
+    pub md_code: Option<u32>,
+    pub md_code_bg: Option<u32>,
+    pub md_quote: Option<u32>,
+    pub md_quote_border: Option<u32>,
+    pub md_hr: Option<u32>,
+    pub md_list_bullet: Option<u32>,
+    pub syntax_keyword: Option<u32>,
+    pub syntax_type: Option<u32>,
+    pub syntax_string: Option<u32>,
+    pub syntax_number: Option<u32>,
+    pub syntax_comment: Option<u32>,
+    pub syntax_function: Option<u32>,
+    pub syntax_attribute: Option<u32>,
+    pub syntax_variable: Option<u32>,
+    pub terminal_background: Option<u32>,
+    pub terminal_foreground: Option<u32>,
+    pub terminal_cursor: Option<u32>,
+}
+
+impl ThemeModeOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.background.is_none()
+            && self.surface.is_none()
+            && self.accent.is_none()
+            && self.foreground.is_none()
+            && self.user_bubble.is_none()
+            && self.diff_added.is_none()
+            && self.diff_removed.is_none()
+            && self.md_heading.is_none()
+            && self.md_link.is_none()
+            && self.md_code.is_none()
+            && self.md_code_bg.is_none()
+            && self.md_quote.is_none()
+            && self.md_quote_border.is_none()
+            && self.md_hr.is_none()
+            && self.md_list_bullet.is_none()
+            && self.syntax_keyword.is_none()
+            && self.syntax_type.is_none()
+            && self.syntax_string.is_none()
+            && self.syntax_number.is_none()
+            && self.syntax_comment.is_none()
+            && self.syntax_function.is_none()
+            && self.syntax_attribute.is_none()
+            && self.syntax_variable.is_none()
+            && self.terminal_background.is_none()
+            && self.terminal_foreground.is_none()
+            && self.terminal_cursor.is_none()
+    }
+
+    pub fn get(&self, key: &str) -> Option<u32> {
+        match key {
+            "background" => self.background,
+            "surface" => self.surface,
+            "accent" => self.accent,
+            "foreground" => self.foreground,
+            "userBubble" => self.user_bubble,
+            "diffAdded" => self.diff_added,
+            "diffRemoved" => self.diff_removed,
+            "mdHeading" => self.md_heading,
+            "mdLink" => self.md_link,
+            "mdCode" => self.md_code,
+            "mdCodeBg" => self.md_code_bg,
+            "mdQuote" => self.md_quote,
+            "mdQuoteBorder" => self.md_quote_border,
+            "mdHr" => self.md_hr,
+            "mdListBullet" => self.md_list_bullet,
+            "syntaxKeyword" => self.syntax_keyword,
+            "syntaxType" => self.syntax_type,
+            "syntaxString" => self.syntax_string,
+            "syntaxNumber" => self.syntax_number,
+            "syntaxComment" => self.syntax_comment,
+            "syntaxFunction" => self.syntax_function,
+            "syntaxAttribute" => self.syntax_attribute,
+            "syntaxVariable" => self.syntax_variable,
+            "terminalBackground" => self.terminal_background,
+            "terminalForeground" => self.terminal_foreground,
+            "terminalCursor" => self.terminal_cursor,
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: Option<u32>) {
+        match key {
+            "background" => self.background = value,
+            "surface" => self.surface = value,
+            "accent" => self.accent = value,
+            "foreground" => self.foreground = value,
+            "userBubble" => self.user_bubble = value,
+            "diffAdded" => self.diff_added = value,
+            "diffRemoved" => self.diff_removed = value,
+            "mdHeading" => self.md_heading = value,
+            "mdLink" => self.md_link = value,
+            "mdCode" => self.md_code = value,
+            "mdCodeBg" => self.md_code_bg = value,
+            "mdQuote" => self.md_quote = value,
+            "mdQuoteBorder" => self.md_quote_border = value,
+            "mdHr" => self.md_hr = value,
+            "mdListBullet" => self.md_list_bullet = value,
+            "syntaxKeyword" => self.syntax_keyword = value,
+            "syntaxType" => self.syntax_type = value,
+            "syntaxString" => self.syntax_string = value,
+            "syntaxNumber" => self.syntax_number = value,
+            "syntaxComment" => self.syntax_comment = value,
+            "syntaxFunction" => self.syntax_function = value,
+            "syntaxAttribute" => self.syntax_attribute = value,
+            "syntaxVariable" => self.syntax_variable = value,
+            "terminalBackground" => self.terminal_background = value,
+            "terminalForeground" => self.terminal_foreground = value,
+            "terminalCursor" => self.terminal_cursor = value,
+            _ => {}
+        }
+    }
+
+    pub fn from_palette(p: &ResolvedStudioPalette) -> Self {
+        Self {
+            background: Some(p.background),
+            surface: Some(p.surface),
+            accent: Some(p.accent),
+            foreground: Some(p.foreground),
+            user_bubble: Some(p.user_bubble),
+            diff_added: Some(p.diff_added),
+            diff_removed: Some(p.diff_removed),
+            md_heading: Some(p.md_heading),
+            md_link: Some(p.md_link),
+            md_code: Some(p.md_code),
+            md_code_bg: Some(p.md_code_bg),
+            md_quote: Some(p.md_quote),
+            md_quote_border: Some(p.md_quote_border),
+            md_hr: Some(p.md_hr),
+            md_list_bullet: Some(p.md_list_bullet),
+            syntax_keyword: Some(p.syntax_keyword),
+            syntax_type: Some(p.syntax_type),
+            syntax_string: Some(p.syntax_string),
+            syntax_number: Some(p.syntax_number),
+            syntax_comment: Some(p.syntax_comment),
+            syntax_function: Some(p.syntax_function),
+            syntax_attribute: Some(p.syntax_attribute),
+            syntax_variable: Some(p.syntax_variable),
+            terminal_background: Some(p.terminal_background),
+            terminal_foreground: Some(p.terminal_foreground),
+            terminal_cursor: Some(p.terminal_cursor),
+        }
+    }
+
+    pub fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let mut out = Self::default();
+        for key in PIE_THEME_TOKEN_KEYS {
+            if let Some(raw) = obj.get(key).and_then(Value::as_str)
+                && let Some(rgb) = parse_hex_rgb(raw)
+            {
+                out.set(key, Some(rgb));
+            }
+        }
+        out
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        for key in PIE_THEME_TOKEN_KEYS {
+            if let Some(rgb) = self.get(key) {
+                map.insert(key.to_string(), Value::String(format_hex_rgb(rgb)));
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+pub const PIE_THEME_TOKEN_KEYS: [&str; 26] = [
+    "background",
+    "surface",
+    "accent",
+    "foreground",
+    "userBubble",
+    "diffAdded",
+    "diffRemoved",
+    "mdHeading",
+    "mdLink",
+    "mdCode",
+    "mdCodeBg",
+    "mdQuote",
+    "mdQuoteBorder",
+    "mdHr",
+    "mdListBullet",
+    "syntaxKeyword",
+    "syntaxType",
+    "syntaxString",
+    "syntaxNumber",
+    "syntaxComment",
+    "syntaxFunction",
+    "syntaxAttribute",
+    "syntaxVariable",
+    "terminalBackground",
+    "terminalForeground",
+    "terminalCursor",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeOverrides {
+    pub light: ThemeModeOverrides,
+    pub dark: ThemeModeOverrides,
+}
+
+impl ThemeOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.light.is_empty() && self.dark.is_empty()
+    }
+
+    pub fn track(&self, dark: bool) -> &ThemeModeOverrides {
+        if dark { &self.dark } else { &self.light }
+    }
+
+    pub fn track_mut(&mut self, dark: bool) -> &mut ThemeModeOverrides {
+        if dark { &mut self.dark } else { &mut self.light }
+    }
+
+    pub fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        Self {
+            light: obj
+                .get("light")
+                .map(ThemeModeOverrides::from_json)
+                .unwrap_or_default(),
+            dark: obj
+                .get("dark")
+                .map(ThemeModeOverrides::from_json)
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        if !self.light.is_empty() {
+            map.insert("light".into(), self.light.to_json());
+        }
+        if !self.dark.is_empty() {
+            map.insert("dark".into(), self.dark.to_json());
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedPieTheme {
+    pub name: String,
+    pub light: ThemeModeOverrides,
+    pub dark: ThemeModeOverrides,
+}
+
+impl ExportedPieTheme {
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "theme file must contain a top-level JSON object".to_string())?;
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| "theme file must contain a non-empty \"name\" field".to_string())?
+            .to_string();
+        let light = obj
+            .get("light")
+            .map(ThemeModeOverrides::from_json)
+            .unwrap_or_default();
+        let dark = obj
+            .get("dark")
+            .map(ThemeModeOverrides::from_json)
+            .unwrap_or_default();
+        Ok(Self { name, light, dark })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("name".into(), Value::String(self.name.clone()));
+        map.insert("light".into(), self.light.to_json());
+        map.insert("dark".into(), self.dark.to_json());
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedStudioPalette {
+    pub background: u32,
+    pub surface: u32,
+    pub accent: u32,
+    pub foreground: u32,
+    pub user_bubble: u32,
+    pub selection_bg: u32,
+    pub diff_added: u32,
+    pub diff_removed: u32,
+    pub md_heading: u32,
+    pub md_link: u32,
+    pub md_code: u32,
+    pub md_code_bg: u32,
+    pub md_quote: u32,
+    pub md_quote_border: u32,
+    pub md_hr: u32,
+    pub md_list_bullet: u32,
+    pub syntax_keyword: u32,
+    pub syntax_type: u32,
+    pub syntax_string: u32,
+    pub syntax_number: u32,
+    pub syntax_comment: u32,
+    pub syntax_function: u32,
+    pub syntax_attribute: u32,
+    pub syntax_variable: u32,
+    pub terminal_background: u32,
+    pub terminal_foreground: u32,
+    pub terminal_cursor: u32,
+}
+
+impl ResolvedStudioPalette {
+    pub fn get(&self, key: &str) -> u32 {
+        match key {
+            "background" => self.background,
+            "surface" => self.surface,
+            "accent" => self.accent,
+            "foreground" => self.foreground,
+            "userBubble" => self.user_bubble,
+            "diffAdded" => self.diff_added,
+            "diffRemoved" => self.diff_removed,
+            "mdHeading" => self.md_heading,
+            "mdLink" => self.md_link,
+            "mdCode" => self.md_code,
+            "mdCodeBg" => self.md_code_bg,
+            "mdQuote" => self.md_quote,
+            "mdQuoteBorder" => self.md_quote_border,
+            "mdHr" => self.md_hr,
+            "mdListBullet" => self.md_list_bullet,
+            "syntaxKeyword" => self.syntax_keyword,
+            "syntaxType" => self.syntax_type,
+            "syntaxString" => self.syntax_string,
+            "syntaxNumber" => self.syntax_number,
+            "syntaxComment" => self.syntax_comment,
+            "syntaxFunction" => self.syntax_function,
+            "syntaxAttribute" => self.syntax_attribute,
+            "syntaxVariable" => self.syntax_variable,
+            "terminalBackground" => self.terminal_background,
+            "terminalForeground" => self.terminal_foreground,
+            "terminalCursor" => self.terminal_cursor,
+            _ => self.foreground,
+        }
+    }
+
+    fn apply_overrides(&mut self, ov: &ThemeModeOverrides) {
+        if let Some(v) = ov.background {
+            self.background = v;
+        }
+        if let Some(v) = ov.surface {
+            self.surface = v;
+        }
+        if let Some(v) = ov.accent {
+            self.accent = v;
+        }
+        if let Some(v) = ov.foreground {
+            self.foreground = v;
+        }
+        if let Some(v) = ov.user_bubble {
+            self.user_bubble = v;
+        }
+        if let Some(v) = ov.diff_added {
+            self.diff_added = v;
+        }
+        if let Some(v) = ov.diff_removed {
+            self.diff_removed = v;
+        }
+        if let Some(v) = ov.md_heading {
+            self.md_heading = v;
+        }
+        if let Some(v) = ov.md_link {
+            self.md_link = v;
+        }
+        if let Some(v) = ov.md_code {
+            self.md_code = v;
+        }
+        if let Some(v) = ov.md_code_bg {
+            self.md_code_bg = v;
+        }
+        if let Some(v) = ov.md_quote {
+            self.md_quote = v;
+        }
+        if let Some(v) = ov.md_quote_border {
+            self.md_quote_border = v;
+        }
+        if let Some(v) = ov.md_hr {
+            self.md_hr = v;
+        }
+        if let Some(v) = ov.md_list_bullet {
+            self.md_list_bullet = v;
+        }
+        if let Some(v) = ov.syntax_keyword {
+            self.syntax_keyword = v;
+        }
+        if let Some(v) = ov.syntax_type {
+            self.syntax_type = v;
+        }
+        if let Some(v) = ov.syntax_string {
+            self.syntax_string = v;
+        }
+        if let Some(v) = ov.syntax_number {
+            self.syntax_number = v;
+        }
+        if let Some(v) = ov.syntax_comment {
+            self.syntax_comment = v;
+        }
+        if let Some(v) = ov.syntax_function {
+            self.syntax_function = v;
+        }
+        if let Some(v) = ov.syntax_attribute {
+            self.syntax_attribute = v;
+        }
+        if let Some(v) = ov.syntax_variable {
+            self.syntax_variable = v;
+        }
+        if let Some(v) = ov.terminal_background {
+            self.terminal_background = v;
+        }
+        if let Some(v) = ov.terminal_foreground {
+            self.terminal_foreground = v;
+        }
+        if let Some(v) = ov.terminal_cursor {
+            self.terminal_cursor = v;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WcagDiagnostic {
+    pub fg_bg_ratio: f64,
+    pub accent_bg_ratio: f64,
+    pub fg_passes_aa: bool,
+    pub accent_passes_aa: bool,
+    pub polarity_inverted: bool,
+}
+
+/// Parses `#rrggbb`, `rrggbb`, `#rgb`, or `rgb` into a 24-bit `0x00RRGGBB` integer.
+pub fn parse_hex_rgb(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    match trimmed.len() {
+        6 => u32::from_str_radix(trimmed, 16).ok(),
+        3 => {
+            let mut bytes = [0u8; 6];
+            for (i, ch) in trimmed.as_bytes().iter().enumerate() {
+                if !ch.is_ascii_hexdigit() {
+                    return None;
+                }
+                bytes[i * 2] = *ch;
+                bytes[i * 2 + 1] = *ch;
+            }
+            let expanded = std::str::from_utf8(&bytes).ok()?;
+            u32::from_str_radix(expanded, 16).ok()
+        }
+        _ => None,
+    }
+}
+
+pub fn format_hex_rgb(rgb: u32) -> String {
+    format!("#{:06x}", rgb & 0x00ff_ffff)
+}
+
+fn srgb_channel_linear(byte: u8) -> f64 {
+    let s = f64::from(byte) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(rgb: u32) -> f64 {
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+    0.2126 * srgb_channel_linear(r)
+        + 0.7152 * srgb_channel_linear(g)
+        + 0.0722 * srgb_channel_linear(b)
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
+pub fn wcag_contrast_ratio(fg: u32, bg: u32) -> f64 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn diagnose_palette_accessibility(
+    palette: &ResolvedStudioPalette,
+    is_dark_track: bool,
+) -> WcagDiagnostic {
+    let fg_bg_ratio = wcag_contrast_ratio(palette.foreground, palette.background);
+    let accent_bg_ratio = wcag_contrast_ratio(palette.accent, palette.background);
+    let bg_lum = relative_luminance(palette.background);
+    let polarity_inverted = if is_dark_track {
+        bg_lum > 0.5
+    } else {
+        bg_lum < 0.5
+    };
+    WcagDiagnostic {
+        fg_bg_ratio,
+        accent_bg_ratio,
+        fg_passes_aa: fg_bg_ratio >= 4.5,
+        accent_passes_aa: accent_bg_ratio >= 4.5,
+        polarity_inverted,
+    }
+}
+
+fn rgba_to_rgb_u32(c: Rgba) -> u32 {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn palette_from_pie_spec(m: &PieModeSpec) -> ResolvedStudioPalette {
+    ResolvedStudioPalette {
+        background: m.background,
+        surface: m.surface,
+        accent: m.accent,
+        foreground: m.foreground,
+        user_bubble: m.user_bubble,
+        selection_bg: m.selection_bg,
+        diff_added: m.diff_added,
+        diff_removed: m.diff_removed,
+        md_heading: m.heading,
+        md_link: m.link,
+        md_code: m.inline_code,
+        md_code_bg: m.inline_code_bg,
+        md_quote: m.quote,
+        md_quote_border: m.quote_border,
+        md_hr: m.hr,
+        md_list_bullet: m.list_bullet,
+        syntax_keyword: m.keyword,
+        syntax_type: m.r#type,
+        syntax_string: m.string,
+        syntax_number: m.number,
+        syntax_comment: m.comment,
+        syntax_function: m.function,
+        syntax_attribute: m.attribute,
+        syntax_variable: m.foreground,
+        terminal_background: m.background,
+        terminal_foreground: m.foreground,
+        terminal_cursor: m.accent,
+    }
+}
+
+pub fn resolve_studio_palette(
+    preset: &str,
+    custom: Option<&ExportedPieTheme>,
+    overrides: &ThemeOverrides,
+    dark: bool,
+) -> ResolvedStudioPalette {
+    let mut palette = if let Some(spec) = pie_preset_spec(preset) {
+        palette_from_pie_spec(if dark { &spec.dark } else { &spec.light })
+    } else {
+        let ui = build_ui_theme(preset, dark);
+        let c = ui.colors;
+        let base_spec = if dark {
+            &PIE_SPECS[0].dark
+        } else {
+            &PIE_SPECS[0].light
+        };
+        let mut pal = palette_from_pie_spec(base_spec);
+        pal.background = rgba_to_rgb_u32(c.background);
+        pal.surface = rgba_to_rgb_u32(c.sidebar);
+        pal.accent = rgba_to_rgb_u32(c.info);
+        pal.foreground = rgba_to_rgb_u32(c.foreground);
+        pal.diff_added = rgba_to_rgb_u32(c.success);
+        pal.diff_removed = rgba_to_rgb_u32(c.destructive);
+        pal.md_heading = pal.foreground;
+        pal.md_link = pal.accent;
+        pal.md_quote = rgba_to_rgb_u32(c.muted_foreground);
+        pal.md_quote_border = rgba_to_rgb_u32(c.border);
+        pal.md_hr = rgba_to_rgb_u32(c.border);
+        pal.terminal_background = pal.background;
+        pal.terminal_foreground = pal.foreground;
+        pal.terminal_cursor = pal.accent;
+        pal
+    };
+
+    if let Some(theme) = custom {
+        palette.apply_overrides(if dark { &theme.dark } else { &theme.light });
+    }
+    palette.apply_overrides(overrides.track(dark));
+    palette
+}
+
+fn css_for_studio_palettes(light: &ResolvedStudioPalette, dark: &ResolvedStudioPalette) -> String {
+    let block = |m: &ResolvedStudioPalette, warning: u32| {
+        format!(
+            "  --background: #{:06x};\n\
+             \x20 --foreground: #{:06x};\n\
+             \x20 --card: #{:06x};\n\
+             \x20 --card-foreground: #{:06x};\n\
+             \x20 --popover: #{:06x};\n\
+             \x20 --popover-foreground: #{:06x};\n\
+             \x20 --primary: #{:06x};\n\
+             \x20 --primary-foreground: #{:06x};\n\
+             \x20 --secondary: #{:06x};\n\
+             \x20 --secondary-foreground: #{:06x};\n\
+             \x20 --muted: #{:06x};\n\
+             \x20 --muted-foreground: #{:06x};\n\
+             \x20 --accent: #{:06x};\n\
+             \x20 --accent-foreground: #{:06x};\n\
+             \x20 --info: #{:06x};\n\
+             \x20 --success: #{:06x};\n\
+             \x20 --warning: #{:06x};\n\
+             \x20 --destructive: #{:06x};\n\
+             \x20 --border: #{:06x};\n\
+             \x20 --input: #{:06x};\n\
+             \x20 --ring: #{:06x};\n\
+             \x20 --sidebar: #{:06x};\n\
+             \x20 --sidebar-foreground: #{:06x};\n\
+             \x20 --sidebar-accent: #{:06x};\n\
+             \x20 --sidebar-accent-foreground: #{:06x};\n\
+             \x20 --sidebar-border: #{:06x};\n",
+            m.background,
+            m.foreground,
+            m.surface,
+            m.foreground,
+            m.surface,
+            m.foreground,
+            m.foreground,
+            m.background,
+            m.md_code_bg,
+            m.foreground,
+            m.surface,
+            m.md_quote,
+            m.md_code_bg,
+            m.foreground,
+            m.accent,
+            m.diff_added,
+            warning,
+            m.diff_removed,
+            m.md_hr,
+            m.md_quote_border,
+            m.accent,
+            m.surface,
+            m.foreground,
+            m.md_code_bg,
+            m.foreground,
+            m.md_hr,
+        )
+    };
+    format!(
+        ":root {{\n{}}}\n.dark {{\n{}}}\n",
+        block(light, 0xc97310),
+        block(dark, 0xf0a444)
+    )
+}
+
+pub fn build_ui_theme_with_overrides(
+    preset: &str,
+    custom: Option<&ExportedPieTheme>,
+    overrides: &ThemeOverrides,
+    dark: bool,
+) -> UiTheme {
+    if custom.is_none() && overrides.track(dark).is_empty() {
+        return build_ui_theme(preset, dark);
+    }
+    let light_pal = resolve_studio_palette(preset, custom, overrides, false);
+    let dark_pal = resolve_studio_palette(preset, custom, overrides, true);
+    let css = css_for_studio_palettes(&light_pal, &dark_pal);
+    let mode = if dark {
+        UiThemeMode::Dark
+    } else {
+        UiThemeMode::Light
+    };
+    UiTheme::from_shadcn_css(&css, mode).unwrap_or_else(|_| build_ui_theme(preset, dark))
+}
+
+pub fn install_ui_theme_with_overrides(
+    cx: &mut App,
+    preset: &str,
+    custom: Option<&ExportedPieTheme>,
+    overrides: &ThemeOverrides,
+    dark: bool,
+    name: SharedString,
+    ui_theme: UiTheme,
+) {
+    if custom.is_none() && overrides.track(dark).is_empty() {
+        install_ui_theme(cx, preset, name, ui_theme);
+        return;
+    }
+    let pal = resolve_studio_palette(preset, custom, overrides, dark);
+    let mut derived = Theme::from_ui_theme_for_preset(preset, name, &ui_theme);
+    derived.colors.code_block_background = rgb(pal.surface);
+    derived.colors.user_bubble = rgb(pal.user_bubble);
+    derived.colors.markdown = MarkdownColors {
+        heading: rgb(pal.md_heading),
+        link: rgb(pal.md_link),
+        inline_code: rgb(pal.md_code),
+        inline_code_bg: rgb(pal.md_code_bg),
+        quote: rgb(pal.md_quote),
+        quote_border: rgb(pal.md_quote_border),
+        hr: rgb(pal.md_hr),
+        list_bullet: rgb(pal.md_list_bullet),
+        code_header_bg: if dark {
+            hex(0xffffffff).opacity(0.04)
+        } else {
+            hex(0x000000ff).opacity(0.032)
+        },
+        selection_bg: rgb(pal.selection_bg).opacity(if dark { 0.72 } else { 0.55 }),
+    };
+    derived.colors.syntax = SyntaxColors::from_palette(SyntaxColors::palette(
+        pal.syntax_comment,
+        pal.syntax_keyword,
+        pal.syntax_string,
+        pal.syntax_number,
+        pal.syntax_function,
+        pal.syntax_type,
+        pal.syntax_number,
+        pal.syntax_keyword,
+        None,
+        pal.syntax_variable,
+        pal.syntax_type,
+        pal.syntax_attribute,
+    ));
+    UiTheme::set(cx, ui_theme);
+    cx.set_global(derived);
+}
+
+pub fn themes_directory() -> Option<PathBuf> {
+    crate::sessions::app_data_directory().map(|dir| dir.join("themes"))
+}
+
+pub fn slugify_theme_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let mut out = slug.trim_matches('-').to_string();
+    if out.len() > 64 {
+        out.truncate(64);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn validate_theme_slug(slug: &str) -> Result<String, String> {
+    let clean = slug.trim();
+    if clean.is_empty()
+        || clean.len() > 64
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("invalid custom theme slug '{slug}'"));
+    }
+    Ok(clean.to_string())
+}
+
+fn custom_theme_path(slug: &str) -> Result<PathBuf, String> {
+    let valid = validate_theme_slug(slug)?;
+    let dir = themes_directory().ok_or_else(|| "app data directory unavailable".to_string())?;
+    Ok(dir.join(format!("{valid}.pie-theme.json")))
+}
+
+pub fn list_custom_themes() -> Vec<(String, ExportedPieTheme)> {
+    let Some(dir) = themes_directory() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(slug) = file_name.strip_suffix(".pie-theme.json") else {
+            continue;
+        };
+        if validate_theme_slug(slug).is_err() {
+            continue;
+        }
+        if let Ok(theme) = load_custom_theme_from_path(&path) {
+            out.push((slug.to_string(), theme));
+        }
+    }
+    out.sort_by(|a, b| {
+        a.1.name
+            .to_ascii_lowercase()
+            .cmp(&b.1.name.to_ascii_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    out
+}
+
+pub fn load_custom_theme(slug: &str) -> Option<ExportedPieTheme> {
+    let path = custom_theme_path(slug).ok()?;
+    load_custom_theme_from_path(&path).ok()
+}
+
+pub fn save_custom_theme(slug: &str, theme: &ExportedPieTheme) -> Result<PathBuf, String> {
+    let path = custom_theme_path(slug)?;
+    export_custom_theme_to_path(&path, theme)?;
+    Ok(path)
+}
+
+pub fn delete_custom_theme(slug: &str) -> Result<(), String> {
+    let path = custom_theme_path(slug)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("delete {}: {err}", path.display())),
+    }
+}
+
+pub fn load_custom_theme_from_path(path: &Path) -> Result<ExportedPieTheme, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("read {}: {err}", path.display()))?;
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value: Value = serde_json::from_str(clean)
+        .map_err(|err| format!("parse {}: {err}", path.display()))?;
+    ExportedPieTheme::from_json(&value)
+}
+
+pub fn export_custom_theme_to_path(path: &Path, theme: &ExportedPieTheme) -> Result<(), String> {
+    let Value::Object(map) = theme.to_json() else {
+        return Err("exported theme must serialize to a JSON object".to_string());
+    };
+    crate::pi_config::lock::overwrite_json_object_file(path, &map)
+}
+
 /// Semantic color slots projected directly from [`UiTheme::colors`] and
 /// [`UiTheme::control`], plus code syntax colors.
 #[derive(Clone)]
@@ -1775,5 +2630,114 @@ mod tests {
             assert_eq!(build_ui_theme(legacy, false).mode, UiThemeMode::Light);
             assert_eq!(build_ui_theme(legacy, true).mode, UiThemeMode::Dark);
         }
+    }
+
+    #[test]
+    fn wcag_contrast_and_polarity_diagnostics_match_spec() {
+        assert!((wcag_contrast_ratio(0x000000, 0xFFFFFF) - 21.0).abs() < 0.01);
+        assert!((wcag_contrast_ratio(0x3B9EFF, 0x3B9EFF) - 1.0).abs() < 0.01);
+
+        let mut bad_dark = resolve_studio_palette("pie", None, &ThemeOverrides::default(), true);
+        bad_dark.background = 0xFFFFFF; // inverted on dark track
+        bad_dark.foreground = 0xDDDDDD; // low contrast < 4.5
+        let diag = diagnose_palette_accessibility(&bad_dark, true);
+        assert!(!diag.fg_passes_aa);
+        assert!(diag.polarity_inverted);
+
+        let good_light = resolve_studio_palette("pie", None, &ThemeOverrides::default(), false);
+        let good_diag = diagnose_palette_accessibility(&good_light, false);
+        assert!(good_diag.fg_passes_aa);
+        assert!(!good_diag.polarity_inverted);
+    }
+
+    #[test]
+    fn exported_pie_theme_round_trips_all_26_camel_case_tokens_and_overrides_apply() {
+        let mut full_track = ThemeModeOverrides::default();
+        full_track.background = Some(0x111111);
+        full_track.surface = Some(0x222222);
+        full_track.accent = Some(0x3366FF);
+        full_track.foreground = Some(0xEEEEEE);
+        full_track.user_bubble = Some(0x1A2B3C);
+        full_track.diff_added = Some(0x22AA44);
+        full_track.diff_removed = Some(0xCC3344);
+        full_track.md_heading = Some(0xFFFFFF);
+        full_track.md_link = Some(0x4488FF);
+        full_track.md_code = Some(0xFFAA44);
+        full_track.md_code_bg = Some(0x181818);
+        full_track.md_quote = Some(0x999999);
+        full_track.md_quote_border = Some(0x444444);
+        full_track.md_hr = Some(0x333333);
+        full_track.md_list_bullet = Some(0xBBBBBB);
+        full_track.syntax_keyword = Some(0xFF55AA);
+        full_track.syntax_type = Some(0x55FFCC);
+        full_track.syntax_string = Some(0xAAEE66);
+        full_track.syntax_number = Some(0xFFCC44);
+        full_track.syntax_comment = Some(0x778899);
+        full_track.syntax_function = Some(0x66BBFF);
+        full_track.syntax_attribute = Some(0xBB88FF);
+        full_track.syntax_variable = Some(0xEE9977);
+        full_track.terminal_background = Some(0x0D0D0D);
+        full_track.terminal_foreground = Some(0xF0F0F0);
+        full_track.terminal_cursor = Some(0x3366FF);
+
+        let exported = ExportedPieTheme {
+            name: "Studio Test".into(),
+            light: ThemeModeOverrides {
+                accent: Some(0x0055CC),
+                ..ThemeModeOverrides::default()
+            },
+            dark: full_track.clone(),
+        };
+
+        let json = exported.to_json();
+        let dark_obj = json["dark"].as_object().expect("dark object");
+        for key in [
+            "background",
+            "surface",
+            "accent",
+            "foreground",
+            "userBubble",
+            "diffAdded",
+            "diffRemoved",
+            "mdHeading",
+            "mdLink",
+            "mdCode",
+            "mdCodeBg",
+            "mdQuote",
+            "mdQuoteBorder",
+            "mdHr",
+            "mdListBullet",
+            "syntaxKeyword",
+            "syntaxType",
+            "syntaxString",
+            "syntaxNumber",
+            "syntaxComment",
+            "syntaxFunction",
+            "syntaxAttribute",
+            "syntaxVariable",
+            "terminalBackground",
+            "terminalForeground",
+            "terminalCursor",
+        ] {
+            assert!(
+                dark_obj.contains_key(key),
+                "missing Pie camelCase key {key}"
+            );
+        }
+
+        let parsed = ExportedPieTheme::from_json(&json).unwrap();
+        assert_eq!(parsed, exported);
+
+        let overrides = ThemeOverrides {
+            light: ThemeModeOverrides::default(),
+            dark: ThemeModeOverrides {
+                accent: Some(0xFF0077),
+                ..ThemeModeOverrides::default()
+            },
+        };
+        let resolved = resolve_studio_palette("pie", Some(&parsed), &overrides, true);
+        assert_eq!(resolved.background, 0x111111);
+        assert_eq!(resolved.accent, 0xFF0077); // override wins over custom theme
+        assert_eq!(resolved.terminal_cursor, 0x3366FF);
     }
 }
