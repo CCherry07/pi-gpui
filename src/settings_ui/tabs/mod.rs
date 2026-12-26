@@ -5,6 +5,7 @@ pub mod composer;
 pub mod features;
 pub mod general;
 pub mod git;
+pub mod mcp;
 pub mod permissions;
 pub mod pi_setups;
 pub mod plugins;
@@ -12,6 +13,7 @@ pub mod providers;
 pub mod remote_setups_section;
 pub mod sessions;
 pub mod shortcuts;
+pub mod skills;
 
 use gpui::{AnyElement, Context, Window};
 
@@ -38,30 +40,8 @@ pub fn render_tab(
         SettingsTab::Permissions => permissions::render(this, window, cx),
         SettingsTab::Sessions => sessions::render(this, window, cx),
         SettingsTab::Features => features::render(this, window, cx),
-        SettingsTab::Mcp => settings_placeholder_page(
-            tab,
-            "P1",
-            t!("settings-tab-mcp"),
-            t!("settings-placeholder-mcp-summary"),
-            vec![
-                t!("settings-placeholder-mcp-b1"),
-                t!("settings-placeholder-mcp-b2"),
-                t!("settings-placeholder-mcp-b3"),
-            ],
-            cx,
-        ),
-        SettingsTab::Skills => settings_placeholder_page(
-            tab,
-            "P1",
-            t!("settings-tab-skills"),
-            t!("settings-placeholder-skills-summary"),
-            vec![
-                t!("settings-placeholder-skills-b1"),
-                t!("settings-placeholder-skills-b2"),
-                t!("settings-placeholder-skills-b3"),
-            ],
-            cx,
-        ),
+        SettingsTab::Mcp => mcp::render(this, window, cx),
+        SettingsTab::Skills => skills::render(this, window, cx),
         SettingsTab::UsageBudget => settings_placeholder_page(
             tab,
             "P2",

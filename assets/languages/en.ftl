@@ -1875,3 +1875,87 @@ settings-feature-schedule = Scheduled Tasks
 settings-feature-schedule-desc = Opt-in cron and delayed task automation inside Pi sessions.
 settings-feature-hashline = Hashline Edits
 settings-feature-hashline-desc = Use content-hashed line anchors for deterministic multi-line file edits.
+
+
+## Settings Center P1: MCP & Skills
+
+settings-filter-all = All
+settings-refresh = Refresh
+settings-edit = Edit
+settings-delete = Delete
+settings-confirm-delete = Confirm Delete
+settings-cancel = Cancel
+settings-save = Save
+settings-reveal = Reveal
+settings-show-all-more = Show { $count } more…
+
+settings-mcp-section = MCP Servers
+settings-mcp-section-about = Manage stdio and Streamable HTTP MCP servers in mcp.json and inspect live connection status and tools.
+settings-mcp-add = Add Server
+settings-mcp-add-title = Add MCP Server
+settings-mcp-edit-title = Edit MCP Server
+settings-mcp-empty = No MCP servers configured in this scope yet.
+settings-mcp-probing = Checking live server status…
+settings-mcp-scope-override = Project Override
+settings-mcp-resources = Resources
+settings-mcp-tools-count = { $count ->
+    [one] 1 Tool
+   *[other] { $count } Tools
+}
+settings-mcp-state-connected = Connected
+settings-mcp-state-needs-auth = Needs Sign-In
+settings-mcp-state-failed = Failed
+settings-mcp-state-disabled = Disabled
+settings-mcp-state-pending = Pending
+settings-mcp-state-disconnected = Disconnected
+settings-mcp-state-configured = Configured
+settings-mcp-exp-codemode = Codemode
+settings-mcp-exp-direct = Direct
+settings-mcp-exp-deferred = Deferred
+settings-mcp-exp-hidden = Hidden
+settings-mcp-sign-in = Sign In
+settings-mcp-sign-out = Sign Out
+settings-mcp-oauth-waiting = Waiting for browser OAuth sign-in for { $name }…
+settings-mcp-oauth-cancel = Cancel Sign-In
+settings-mcp-oauth-done = Signed in to { $name }.
+settings-mcp-signed-out = Signed out of MCP server.
+settings-mcp-no-pi = Selected setup does not have a ready pi executable.
+settings-mcp-field-name = Server Name
+settings-mcp-field-desc = Description (optional)
+settings-mcp-desc-placeholder = Short summary shown in system prompt…
+settings-mcp-field-command = Command
+settings-mcp-field-args = Arguments (space-separated)
+settings-mcp-field-cwd = Working Directory (optional)
+settings-mcp-cwd-placeholder = Defaults to project directory
+settings-mcp-field-env = Environment Variables (one KEY=VALUE per line)
+settings-mcp-field-url = Streamable HTTP URL
+settings-mcp-field-bearer-env = Bearer Token Env Var (optional)
+settings-mcp-field-headers = Custom Headers (one Header: Value per line)
+
+settings-skills-commands-section = Skill Slash Commands
+settings-skills-enable-commands = Enable /skill:<name> Autocomplete
+settings-skills-enable-commands-desc = When disabled, /skill:<name> suggestions are hidden from autocomplete while manual invocation still works.
+settings-skills-section = Skills Catalog
+settings-skills-section-about = Discovered SKILL.md definitions from global and project skill directories.
+settings-skills-search-placeholder = Filter skills…
+settings-skills-import = Import…
+settings-skills-import-prompt = Choose a SKILL.md file or skill folder to import
+settings-skills-imported = Skill imported successfully.
+settings-skills-new = New Skill
+settings-skills-new-title = Create New Skill
+settings-skills-new-name = Skill Name
+settings-skills-new-name-placeholder = e.g. Release Helper
+settings-skills-new-desc = Description
+settings-skills-new-desc-placeholder = When should Pi apply this skill?
+settings-skills-new-body = Instructions (Markdown)
+settings-skills-new-body-placeholder = Write skill instructions…
+settings-skills-create-btn = Create & Edit
+settings-skills-empty = No matching skills found.
+settings-skills-manual-only = Manual Only
+settings-skills-manual-only-desc = Prevent Pi from invoking this skill automatically (disable-model-invocation: true).
+settings-skills-shadowed = Shadowed
+settings-skills-untrusted = Untrusted
+settings-skills-trash = Trash
+settings-skills-confirm-trash = Move to Trash
+settings-skills-dirs-section = Skill Directories
+settings-skills-create-open = Create & Reveal
