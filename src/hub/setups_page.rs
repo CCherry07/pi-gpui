@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Context, ElementId, Pixels, Point, SharedString, anchored, deferred, div, px,
 };
 
-use super::{HubView, InstallationState, OpenSettings, SETTINGS_FIELD_CONTEXT};
+use super::{HubView, InstallationState, SETTINGS_FIELD_CONTEXT};
 use crate::settings::{self, Settings};
 use crate::setups::{self, PiSetup, SetupKey};
 use crate::text_input::TextInput;
@@ -183,9 +183,12 @@ impl HubView {
                             .hover(|style| style.bg(colors.element_hover))
                             .child(Icon::new(IconName::Settings).size(IconSize::XSmall))
                             .child(Label::new(t!("setups-manage")).size(LabelSize::Small))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.project_menu = None;
-                                this.open_settings(&OpenSettings, window, cx);
+                                this.open_settings_tab(
+                                    crate::app_bridge::SettingsTab::PiSetups,
+                                    cx,
+                                );
                             })),
                     ),
             ),

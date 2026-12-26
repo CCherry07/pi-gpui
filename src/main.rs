@@ -9,6 +9,7 @@
 #[macro_use]
 mod i18n;
 
+mod app_bridge;
 mod attachments;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod automation;
@@ -41,6 +42,7 @@ mod session_links;
 mod session_search;
 mod sessions;
 mod settings;
+mod settings_ui;
 mod setups;
 #[cfg(not(target_os = "macos"))]
 mod single_instance;
@@ -140,6 +142,7 @@ fn main() {
         gpuicn::init(cx);
         settings::init(cx);
         drafts::init(cx);
+        app_bridge::AppBridge::init(cx);
         // gpui's built-in prompt overlay clips long text instead of wrapping
         // it; macOS and Windows keep their native prompts.
         #[cfg(target_os = "linux")]
@@ -149,7 +152,10 @@ fn main() {
         file_tree::bind_keys(cx);
         file_view::bind_keys(cx);
         hub::bind_keys(cx);
-        cx.bind_keys([crate::keys::key_binding("cmd-q", Quit, None, cx)]);
+        cx.bind_keys([
+            crate::keys::key_binding("cmd-q", Quit, None, cx),
+            crate::keys::key_binding("cmd-,", app_bridge::OpenSettings, None, cx),
+        ]);
         // Windows users close a window with Alt+F4; the custom title bar does
         // not leave that to the system.
         #[cfg(target_os = "windows")]
@@ -172,6 +178,16 @@ fn main() {
         })
         .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &app_bridge::OpenSettings, cx| {
+            app_bridge::AppBridge::open_settings(None, None, cx);
+        });
+        cx.on_action(|action: &app_bridge::OpenSettingsTab, cx| {
+            app_bridge::AppBridge::open_settings(
+                Some(action.tab),
+                action.focus_key.clone(),
+                cx,
+            );
+        });
         updater::AutoUpdater::init(cx);
         highlight::preload();
         cx.on_action(|_: &CheckForUpdates, cx| {
@@ -182,6 +198,7 @@ fn main() {
         cx.observe_global::<i18n::UserLanguages>(|cx| cx.set_menus(app_menus()))
             .detach();
         cx.on_window_closed(|cx, _| {
+            app_bridge::AppBridge::handle_window_closed(cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -221,6 +238,7 @@ fn main() {
                     return;
                 }
             };
+            cx.update(|cx| app_bridge::AppBridge::register_main_window(window, cx));
 
             // A window driven by automation stays behind the user's work.
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -272,7 +290,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action(t!("menu-about"), About),
                 MenuItem::action(t!("menu-check-for-updates"), CheckForUpdates),
                 MenuItem::separator(),
-                MenuItem::action(t!("menu-settings"), hub::OpenSettings),
+                MenuItem::action(t!("menu-settings"), app_bridge::OpenSettings),
                 MenuItem::separator(),
                 MenuItem::os_submenu(t!("menu-services"), SystemMenuType::Services),
                 MenuItem::separator(),

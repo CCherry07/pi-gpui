@@ -43,6 +43,8 @@ use crate::ui::theme as ui_theme;
 use crate::updater::{self, AutoUpdater, UpdateStatus};
 use crate::worktree::{self, WorktreeInfo};
 
+pub(crate) use crate::app_bridge::OpenSettings;
+
 actions!(
     hub,
     [
@@ -51,7 +53,6 @@ actions!(
         CloseChat,
         ToggleDetails,
         CancelRename,
-        OpenSettings,
         Minimize,
         Zoom,
         ToggleFullScreen,
@@ -150,7 +151,6 @@ pub fn bind_keys(cx: &mut App) {
         crate::keys::key_binding("cmd-w", CloseChat, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-shift-e", ToggleDetails, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CancelRename, Some(RENAME_CONTEXT)),
-        crate::keys::key_binding("cmd-,", OpenSettings, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-b", ToggleLeftDock, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("cmd-r", ToggleRightDock, Some(KEY_CONTEXT), cx),
         crate::keys::key_binding("alt-cmd-i", ToggleRightDock, Some(KEY_CONTEXT), cx),
@@ -1053,6 +1053,7 @@ impl HubView {
                             this.set_installation(&key, InstallationState::Failed(error), cx);
                         }
                     }
+                    this.sync_runtime_registry(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1345,6 +1346,7 @@ impl HubView {
                             this.set_installation(&key, InstallationState::Failed(error), cx);
                         }
                     }
+                    this.sync_runtime_registry(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1362,9 +1364,119 @@ impl HubView {
             .find(|entry| entry.path == workspace)
     }
 
+    /// Pushes a fresh snapshot of setups, workspaces, active chat, and plugins
+    /// into the global `RuntimeRegistry` observed by `SettingsWindow`.
+    pub fn sync_runtime_registry(&self, cx: &mut Context<Self>) {
+        let Some(bridge) = cx.try_global::<crate::app_bridge::AppBridge>() else {
+            return;
+        };
+        let runtime = bridge.runtime.clone();
+        let active_workspace = self.active_workspace_dir(cx);
+        let active_chat = self.active_chat.as_ref().map(|chat| chat.downgrade());
+        let workspaces: Vec<PathBuf> = self.workspaces.iter().map(|w| w.path.clone()).collect();
+        let plugins = Some(self.plugins.downgrade());
+        let settings = Settings::get(cx).clone();
+        let mut ordered_keys: Vec<(SetupKey, bool, Option<String>)> = vec![(None, false, None)];
+        for s in &settings.pi_setups {
+            ordered_keys.push((Some(s.name.clone()), false, None));
+        }
+        for s in &settings.remote_setups {
+            ordered_keys.push((Some(s.name.clone()), true, s.launch.host.clone()));
+        }
+        let setups: Vec<crate::app_bridge::SetupRuntimeSnapshot> = ordered_keys
+            .into_iter()
+            .map(|(key, is_remote, host)| {
+                let state = self.setups.get(&key);
+                let installation = match state.map(|s| &s.installation) {
+                    Some(InstallationState::Ready(inst)) => {
+                        crate::app_bridge::SetupInstallSnapshot::Ready(inst.clone())
+                    }
+                    Some(InstallationState::Failed(err)) => {
+                        crate::app_bridge::SetupInstallSnapshot::Failed(err.to_string())
+                    }
+                    _ => crate::app_bridge::SetupInstallSnapshot::Checking,
+                };
+                let updates = state.map(|s| s.updates.clone()).unwrap_or_default();
+                let checking_updates = state.is_some_and(|s| s.update_check.is_running());
+                let updating = self.pi_updating.as_ref().is_some_and(|(k, _)| k == &key);
+                let machine_link = host
+                    .as_deref()
+                    .map(|h| format!("{:?}", crate::machine::get(h).link()));
+                crate::app_bridge::SetupRuntimeSnapshot {
+                    key,
+                    is_remote,
+                    host,
+                    installation,
+                    updates,
+                    checking_updates,
+                    updating,
+                    machine_link,
+                }
+            })
+            .collect();
+        runtime.update(cx, |reg, cx| {
+            reg.active_workspace = active_workspace;
+            reg.active_chat = active_chat;
+            reg.workspaces = workspaces;
+            reg.setups = setups;
+            reg.plugins = plugins;
+            cx.notify();
+        });
+    }
+
+    /// Handles commands sent from the standalone `SettingsWindow`.
+    pub fn handle_bridge_command(
+        &mut self,
+        command: crate::app_bridge::HubCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::app_bridge::HubCommand;
+        match command {
+            HubCommand::ReloadAllSessions => {
+                self.reload(Reload::Everything, window, cx);
+            }
+            HubCommand::ReloadSetupSessions(key) => {
+                self.reload(Reload::Setup(key), window, cx);
+            }
+            HubCommand::RecheckPi(key) => {
+                self.check_setup(key, cx);
+            }
+            HubCommand::CheckPiUpdates(key) => {
+                self.check_pi_updates(&key, CheckReason::User, cx);
+            }
+            HubCommand::RunPiUpdate { key, label, args } => {
+                self.run_pi_update(key, label, args, cx);
+            }
+            HubCommand::OpenFileInInspector { path, line } => {
+                self.open_inspector_file(path, line, cx);
+                window.activate_window();
+                cx.activate(true);
+            }
+            HubCommand::ReconnectMachine(host) => {
+                crate::machine::get(&host).retry();
+            }
+            HubCommand::FocusMainWindow => {
+                window.activate_window();
+                cx.activate(true);
+            }
+        }
+        self.sync_runtime_registry(cx);
+    }
+
     /// Handles a `pi-gpui://open` link (see `open_url.rs`): adds the project
     /// and opens the session, or a new one when the link names none.
     pub fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(slug) = crate::open_url::parse_settings(url) {
+            self.sync_runtime_registry(cx);
+            let tab = if slug.is_empty() {
+                None
+            } else {
+                Some(crate::app_bridge::SettingsTab::from_slug(&slug))
+            };
+            crate::app_bridge::AppBridge::open_settings(tab, None, cx);
+            return;
+        }
         let request = crate::open_url::parse(url);
         let Some(workspace) = request
             .as_ref()
@@ -4077,38 +4189,21 @@ impl HubView {
             .into_any_element()
     }
 
-    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = Settings::get(cx).clone();
-        let text_field =
-            |value: SharedString, placeholder: &'static str, cx: &mut Context<Self>| {
-                cx.new(|cx| {
-                    let mut input = TextInput::single_line(placeholder, cx);
-                    input.set_text(value, cx);
-                    input
-                })
-            };
+    fn open_settings(&mut self, _: &OpenSettings, _window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = false;
-        self.settings_active = true;
-        if self.settings_page.is_none() {
-            self.settings_page = Some(SettingsPage {
-                ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
-                code_font: text_field(
-                    settings.buffer_font_family.clone(),
-                    crate::settings::DEFAULT_BUFFER_FONT,
-                    cx,
-                ),
-                plugin_fields: Default::default(),
-                setup_fields: Default::default(),
-                remote_fields: Default::default(),
-                new_host: cx.new(|cx| TextInput::single_line("me@example.com".to_string(), cx)),
-                scroll: ScrollHandle::new(),
-            });
-            self.ensure_plugin_fields(cx);
-            self.ensure_setup_fields(cx);
-            self.ensure_remote_fields(cx);
-        }
-        self.ensure_providers(cx);
-        window.focus(&self.focus_handle, cx);
+        self.sync_runtime_registry(cx);
+        crate::app_bridge::AppBridge::open_settings(None, None, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_settings_tab(
+        &mut self,
+        tab: crate::app_bridge::SettingsTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_open = false;
+        self.sync_runtime_registry(cx);
+        crate::app_bridge::AppBridge::open_settings(Some(tab), None, cx);
         cx.notify();
     }
 
@@ -5049,6 +5144,20 @@ impl HubView {
                             .retain(|package| !sources.contains(&package.source)),
                     }
                 }
+                let log_payload = match &result {
+                    Ok(output) => (output.clone(), true),
+                    Err(err) => (err.clone(), false),
+                };
+                if let Some(runtime) = cx
+                    .try_global::<crate::app_bridge::AppBridge>()
+                    .map(|b| b.runtime.clone())
+                {
+                    runtime.update(cx, |reg, cx| {
+                        reg.last_update_log = Some((key.clone(), log_payload.0, log_payload.1));
+                        cx.notify();
+                    });
+                }
+                this.sync_runtime_registry(cx);
                 this.notice = Some(match result {
                     Ok(_) if busy => (t!("piup-done-reload", label = label), Color::Default),
                     Ok(_) if !idle.is_empty() => {

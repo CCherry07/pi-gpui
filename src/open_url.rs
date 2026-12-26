@@ -35,6 +35,20 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
     })
 }
 
+/// Parses `pi-code://settings[/<tab>]` or `pi-gpui://settings[/<tab>]` deep links,
+/// returning the raw tab slug (empty string for default/last tab).
+pub fn parse_settings(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("pi-code://settings")
+        .or_else(|| url.strip_prefix("pi-gpui://settings"))?;
+    if !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with('?') {
+        return None;
+    }
+    let path_part = rest.split('?').next().unwrap_or("");
+    let slug = path_part.trim_matches('/');
+    Some(percent_decode(slug))
+}
+
 /// `pi-gpui://open?workspace=<dir>` for a project folder.
 /// Linux only: a second launch hands its folder to the running app.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -119,5 +133,19 @@ mod tests {
         assert_eq!(parse("pi-gpui://open?session=/tmp/a.jsonl"), None);
         assert_eq!(parse("pi-gpui://settings"), None);
         assert_eq!(parse("https://pi-gpui.dev"), None);
+    }
+
+    #[test]
+    fn parses_settings_deep_link() {
+        assert_eq!(parse_settings("pi-code://settings"), Some(String::new()));
+        assert_eq!(
+            parse_settings("pi-code://settings/appearance"),
+            Some("appearance".to_string())
+        );
+        assert_eq!(
+            parse_settings("pi-gpui://settings/permissions/"),
+            Some("permissions".to_string())
+        );
+        assert_eq!(parse_settings("pi-code://open?workspace=/tmp"), None);
     }
 }

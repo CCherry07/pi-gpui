@@ -92,25 +92,26 @@ impl HubView {
         cx.notify();
     }
 
-    /// `/login [provider]` and `/logout`: the Settings page at the providers.
+    /// `/login [provider]` and `/logout`: open standalone Settings at Providers.
     pub(super) fn show_providers(
         &mut self,
         provider: Option<String>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings(&super::OpenSettings, window, cx);
-        self.ensure_providers(cx);
-        match provider {
-            Some(provider) if !provider.trim().is_empty() => {
-                self.start_login(provider.trim().to_string(), false, window, cx)
-            }
-            _ => {
-                if let Some(providers) = &self.providers {
-                    window.focus(&providers.filter.read(cx).focus_handle(cx), cx);
-                }
-            }
+        let trimmed = provider
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        if let Some(runtime) = cx
+            .try_global::<crate::app_bridge::AppBridge>()
+            .map(|b| b.runtime.clone())
+        {
+            runtime.update(cx, |reg, cx| {
+                reg.pending_login_provider = trimmed;
+                cx.notify();
+            });
         }
+        self.open_settings_tab(crate::app_bridge::SettingsTab::Providers, cx);
     }
 
     pub(super) fn start_login(
