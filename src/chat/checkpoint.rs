@@ -46,6 +46,7 @@ fn sanitize_ref_segment(raw: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 const DEFAULT_MAX_UNTRACKED_BYTES: u64 = 25 * 1024 * 1024;
 
 fn next_temp_index_path(prefix: &str) -> PathBuf {

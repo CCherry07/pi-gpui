@@ -1121,6 +1121,7 @@ impl BuiltinTheme {
         }
     }
 
+    #[cfg(test)]
     fn ui_theme(self, system_is_dark: bool) -> (SharedString, ui_theme::UiTheme) {
         let dark = self.is_dark(system_is_dark);
         let label = format!(

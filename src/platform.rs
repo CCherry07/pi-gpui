@@ -448,6 +448,7 @@ pub fn send_desktop_notification(title: &str, body: &str) {
 }
 
 /// Strips XML 1.0 invalid control characters before sending notification text.
+#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn sanitize_notification_text(raw: &str) -> String {
     raw.chars()
         .filter(|&c| {
@@ -459,6 +460,7 @@ pub(crate) fn sanitize_notification_text(raw: &str) -> String {
 /// PowerShell script that reads title/body strictly from environment variables
 /// and escapes XML via `SecurityElement::Escape`, preventing PowerShell quote
 /// injection (including Unicode smart quotes in PowerShell 5.1).
+#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn windows_toast_script() -> &'static str {
     "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
      $t = [System.Security.SecurityElement]::Escape($env:PI_NOTIFY_TITLE); \

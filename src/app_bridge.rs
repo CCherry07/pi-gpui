@@ -39,6 +39,7 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
+    #[cfg(test)]
     pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,

@@ -168,6 +168,7 @@ impl RpcPayloadLog {
         });
     }
 
+    #[cfg(test)]
     pub fn entries(&self) -> &VecDeque<RpcPayloadEntry> {
         &self.entries
     }
@@ -225,6 +226,7 @@ pub(crate) fn should_send_desktop_notification(
     enabled && is_main_role && !(main_window_active && is_active_chat)
 }
 
+#[cfg(test)]
 pub(crate) fn apply_with_rollback<T: Clone, E>(
     slot: &mut T,
     next: T,

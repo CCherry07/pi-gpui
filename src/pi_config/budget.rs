@@ -1295,6 +1295,7 @@ pub fn load_budget_config_raw(agent_dir: &Path) -> Result<Option<BudgetConfig>, 
     BudgetConfig::from_json_value(&value).map(Some)
 }
 
+#[cfg(test)]
 pub fn load_budget_config(agent_dir: &Path) -> BudgetConfigState {
     match load_budget_config_raw(agent_dir) {
         Ok(None) => BudgetConfigState::Inactive,
@@ -1339,6 +1340,7 @@ pub fn reset_budget_to_clean_tracking(agent_dir: &Path) -> Result<BudgetConfig, 
     Ok(clean)
 }
 
+#[cfg(test)]
 pub fn resolve_rule_cycle(
     rule: &BudgetRule,
     timezone: Option<&str>,

@@ -35,6 +35,7 @@ pub struct SettingsTabMeta {
     pub group: SettingsGroup,
     pub icon: IconName,
     pub title: fn() -> String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub subtitle: fn() -> String,
     pub max_content_width: f32,
 }
@@ -557,6 +558,7 @@ pub fn max_content_width(tab: SettingsTab) -> f32 {
     tab_meta(tab).max_content_width
 }
 
+#[cfg(test)]
 pub fn search_catalog() -> &'static [SettingSearchEntry] {
     SEARCH_ENTRIES
 }

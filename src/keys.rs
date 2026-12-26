@@ -598,6 +598,7 @@ pub struct ShortcutCatalogEntry {
     pub default_binding: &'static str,
     pub default_aliases: &'static [&'static str],
     pub scope: ShortcutScope,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub mac_label: &'static str,
 }
 
