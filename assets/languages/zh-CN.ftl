@@ -1416,6 +1416,87 @@ settings-placeholder-projects-summary = 项目启动上下文预算洞察将在 
 settings-placeholder-projects-b1 = 分析会话启动加载的 AGENTS.md / CLAUDE.md、技能与指令文件。
 settings-placeholder-projects-b2 = 估算 Token 占用并标注单仓与子目录多仓中的遮蔽文件。
 
+## 个人设置页与主题快切浮层
+
+settings-enabled = 开启
+settings-disabled = 关闭
+settings-reload-after-change = 已写入 Pi 配置，重新加载会话即可立即生效。
+settings-preview-json = 预览 JSON
+settings-language-files = 自定义语言文件
+settings-language-files-about = 创建或打开用户自定义 .ftl 翻译文件目录。
+settings-notifications-title = 回合完成与权限审批通知
+settings-notifications-about = 当对话完成或等待工具权限审批时发送系统桌面通知。
+settings-system-notifications = 打开系统通知设置
+settings-editor-auto = 自动（Zed / 系统默认）
+settings-editor-detected = 已检测到的编辑器
+settings-editor-detected-about = 选择从 Pi Code 打开文件时使用的外部编辑器。
+settings-editor-custom = 自定义编辑器路径
+settings-editor-custom-about = 可填可执行文件或 .app 路径（按回车或失焦保存）。
+settings-editor-custom-placeholder = /Applications/Cursor.app 或 code
+settings-selection-pill = 划词悬浮操作胶囊
+settings-selection-pill-about = 在对话中选中文本后显示“批注 / 问伴随对话 / 引用 / 复制”浮层。
+settings-sidecar-linked = 新建伴随对话默认关联主会话
+settings-sidecar-linked-about = 自动将主对话最近一轮摘要附带到新开的伴随对话中。
+
+settings-theme-gallery-about = 选择内置双轨配色主题，每套均包含精心调校的浅色与深色变体。
+settings-ui-scale = 界面缩放
+settings-ui-scale-about = 独立缩放窗口界面元素、按钮与标签，不影响正文与代码字号。
+settings-agent-font-size = 对话正文字号
+settings-agent-font-size-about = 调整用户消息与助手 Markdown 回答的文字大小。
+settings-buffer-font-size = 代码字号
+settings-buffer-font-size-about = 调整代码块、Diff 与文件查看器的文字大小。
+settings-ui-font = 界面字体
+settings-ui-font-about = 界面菜单与控件字体（默认使用 ".SystemUIFont"）。
+settings-buffer-font = 等宽代码字体
+settings-buffer-font-about = 代码块与差异视图使用的等宽字体家族。
+settings-content-width = 对话栏最大宽度
+settings-content-width-about = 限制对话消息流与输入框的最大水平宽度。
+settings-tab-width = 制表符缩进宽度
+settings-tab-width-about = 预览与差异视图中展开 Tab 时使用的空格数。
+settings-transcript-density = 对话排版密度
+settings-transcript-density-about = 调整消息行之间的纵向留白间距。
+settings-density-comfortable = 舒适
+settings-density-compact = 紧凑
+settings-turn-metadata = 显示回合元数据
+settings-turn-metadata-about = 在助手回答下方显示吞吐速率（tok/s）与改文件摘要。
+settings-reduced-motion = 减弱动效
+settings-reduced-motion-about = 减少非必要的界面过渡动画。
+
+settings-send-key-title = 发送消息快捷键
+settings-send-key-about = 选择直接按回车发送，还是按修饰键加回车发送。
+settings-send-key-return = 回车发送
+settings-send-key-mod-return = ⌘↩ 发送
+settings-post-turn-enabled = 显示回合后操作条
+settings-post-turn-enabled-about = 回合修改文件后在输入框上方展示快捷操作按钮。
+settings-post-turn-review-about = 显示一键打开本轮变更审阅 Diff 面板的按钮。
+settings-post-turn-terminal-about = 显示一键打开工作区终端的按钮（仅本地项目）。
+settings-pi-default-clear = Pi 默认（清空覆写）
+settings-default-thinking = 默认思考深度
+settings-default-thinking-about = 写入当前所选环境 settings.json 的 defaultThinkingLevel。
+settings-default-model = 默认模型
+settings-default-model-about = 写入新会话默认的 defaultProvider 与 defaultModel。
+settings-default-model-offline-about = 打开任意会话即可加载完整模型列表，离线时也可随时重置为 Pi 默认。
+settings-agent-settings-file = Agent 配置文件
+settings-dictation-title = 语音听写（应用插件）
+settings-dictation-none = 尚未安装听写插件
+settings-dictation-about = 语音输入能力由“插件与扩展包”中的可选应用插件提供。
+
+settings-shortcuts-filter-placeholder = 按名称、分类或按键过滤快捷键…
+shortcuts-cat-general = 通用
+shortcuts-cat-chat = 对话
+shortcuts-cat-inspector = 工作台与导航
+shortcuts-cat-plugins = 应用插件
+shortcuts-permission-mode = 切换权限模式
+shortcuts-pause-run = 暂停运行中的回合
+shortcuts-force-abort = 强制中止运行
+shortcuts-approve-once = 批准本次工具调用
+shortcuts-approve-session = 本会话始终批准该工具
+shortcuts-reject-permission = 拒绝工具调用
+
+settings-more-appearance = 更多外观设置…
+sidebar-theme-tooltip = 快速切换主题
+
+
 
 
 

@@ -461,6 +461,8 @@ pub struct HubView {
     settings_page: Option<SettingsPage>,
     /// The Settings tab is the one on screen.
     settings_active: bool,
+    /// Sidebar footer compact theme quick-switcher popover.
+    theme_popover_open: bool,
     /// Model providers on the Settings page (logging pi in), once opened.
     providers: Option<login::Providers>,
     /// `/login` asked for the providers; `Some(None)` without a provider.
@@ -717,6 +719,7 @@ impl HubView {
             sidebar_scroll: ScrollHandle::new(),
             settings_page: None,
             settings_active: false,
+            theme_popover_open: false,
             providers: None,
             pending_login: None,
             pending_worktree_popover: None,
@@ -3858,12 +3861,26 @@ impl HubView {
                 .map(|name| h_flex().child(setups_page::setup_tag(name, cx))),
         );
         let footer = footer.children(self.render_app_update(cx));
+        let theme_button = IconButton::new("sidebar-theme-button", IconName::Sparkle)
+            .size(ButtonSize::Compact)
+            .icon_size(IconSize::XSmall)
+            .tooltip(Tooltip::text(t!("sidebar-theme-tooltip")))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.theme_popover_open = !this.theme_popover_open;
+                cx.notify();
+            }));
         match self.installation_of(&key) {
             InstallationState::Checking => footer.child(
                 h_flex()
                     .gap(px(6.))
                     .child(Spinner::new().size(IconSize::XSmall))
-                    .child(LoadingLabel::new(t!("setup-checking-pi")).size(LabelSize::Small)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(LoadingLabel::new(t!("setup-checking-pi")).size(LabelSize::Small)),
+                    )
+                    .child(theme_button),
             ),
             InstallationState::Ready(installation) => {
                 let untested = installation.is_untested();
@@ -3887,7 +3904,13 @@ impl HubView {
                                 .child(self.render_pi_version(installation, untested))
                                 .children(check),
                         )
-                        .child(h_flex().ml_auto().gap(px(6.)).children(buttons)),
+                        .child(
+                            h_flex()
+                                .ml_auto()
+                                .gap(px(4.))
+                                .children(buttons)
+                                .child(theme_button),
+                        ),
                 )
             }
             InstallationState::Failed(error) => {
@@ -3918,7 +3941,15 @@ impl HubView {
                     h_flex()
                         .gap(px(6.))
                         .child(Indicator::dot(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Label::new(label)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(theme_button),
                 )
             }
         }
@@ -6704,6 +6735,24 @@ impl Render for HubView {
                     self.app_menu
                         .map(|position| self.render_app_menu(position, cx)),
                 )
+                .children(self.theme_popover_open.then(|| {
+                    let hub = cx.entity().downgrade();
+                    div()
+                        .absolute()
+                        .bottom(px(46.))
+                        .left(px(12.))
+                        .child(
+                            crate::settings_ui::theme_popover::render_sidebar_theme_popover(
+                                move |cx| {
+                                    let _ = hub.update(cx, |this, cx| {
+                                        this.theme_popover_open = false;
+                                        cx.notify();
+                                    });
+                                },
+                                cx,
+                            ),
+                        )
+                }))
                 .children(self.render_folder_picker(cx));
         crate::window_frame::decorate(content, window, cx)
     }

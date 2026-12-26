@@ -1553,6 +1553,87 @@ settings-placeholder-projects-summary = Startup context budget inspection will a
 settings-placeholder-projects-b1 = Inspect AGENTS.md / CLAUDE.md, skills, and instruction files loaded at session start.
 settings-placeholder-projects-b2 = Estimated token footprint and shadowed-file diagnostics across single and multi-repo folders.
 
+## Settings Personal Tabs & Theme Popover
+
+settings-enabled = On
+settings-disabled = Off
+settings-reload-after-change = Changes saved to Pi config. Reload sessions to apply immediately.
+settings-preview-json = Preview JSON
+settings-language-files = Custom Language Files
+settings-language-files-about = Create or reveal user .ftl override files.
+settings-notifications-title = Notify on turn completion & approvals
+settings-notifications-about = Sends desktop notifications when a turn finishes or awaits permission approval.
+settings-system-notifications = System Notification Settings
+settings-editor-auto = Auto (Zed / System)
+settings-editor-detected = Detected Editors
+settings-editor-detected-about = Choose which editor opens files from Pi Code.
+settings-editor-custom = Custom Editor Path
+settings-editor-custom-about = Optional path to a binary or .app bundle (commits on Enter or blur).
+settings-editor-custom-placeholder = /Applications/Cursor.app or code
+settings-selection-pill = Selection Floating Pill
+settings-selection-pill-about = Show Annotate / Ask Sidecar / Quote / Copy above selected transcript text.
+settings-sidecar-linked = Link Sidecar to Main Thread
+settings-sidecar-linked-about = Automatically attach the main session's latest turn summary to new Sidecar threads.
+
+settings-theme-gallery-about = Select a dual-track palette with curated Light and Dark variants.
+settings-ui-scale = Interface Scale
+settings-ui-scale-about = Scales chrome, buttons, and labels independently from chat text.
+settings-agent-font-size = Message Font Size
+settings-agent-font-size-about = Font size for chat messages and markdown answers.
+settings-buffer-font-size = Code Font Size
+settings-buffer-font-size-about = Font size for code blocks, diffs, and the file viewer.
+settings-ui-font = Interface Font
+settings-ui-font-about = Font family for menus and controls (".SystemUIFont" for default).
+settings-buffer-font = Monospace Font
+settings-buffer-font-about = Font family for code blocks and diffs.
+settings-content-width = Chat Column Width
+settings-content-width-about = Maximum horizontal width of the conversation stream.
+settings-tab-width = Editor Tab Width
+settings-tab-width-about = Number of spaces used when expanding tabs in previews and diffs.
+settings-transcript-density = Transcript Density
+settings-transcript-density-about = Adjust vertical spacing between conversation rows.
+settings-density-comfortable = Comfortable
+settings-density-compact = Compact
+settings-turn-metadata = Show Turn Metadata
+settings-turn-metadata-about = Display tok/s usage badges and modified-file summaries under assistant replies.
+settings-reduced-motion = Reduce Motion
+settings-reduced-motion-about = Minimize non-essential UI animations.
+
+settings-send-key-title = Message Submit Shortcut
+settings-send-key-about = Choose whether Enter sends immediately or inserts a newline.
+settings-send-key-return = Return to send
+settings-send-key-mod-return = ⌘↩ to send
+settings-post-turn-enabled = Show Post-Turn Action Bar
+settings-post-turn-enabled-about = Display quick actions above the composer when a turn modifies files.
+settings-post-turn-review-about = Show quick button to open turn changes in the Review diff panel.
+settings-post-turn-terminal-about = Show quick button to open the workspace terminal (local projects only).
+settings-pi-default-clear = Pi Default (clear override)
+settings-default-thinking = Default Thinking Level
+settings-default-thinking-about = Stored as defaultThinkingLevel in the selected setup's settings.json.
+settings-default-model = Default Model
+settings-default-model-about = Stored as defaultProvider and defaultModel for new sessions.
+settings-default-model-offline-about = Open a session to populate all models, or reset to Pi Default anytime.
+settings-agent-settings-file = Agent Settings File
+settings-dictation-title = Voice Dictation (App Plugin)
+settings-dictation-none = No dictation plugin detected
+settings-dictation-about = Voice dictation is provided by optional App Plugins in Plugins & Packages.
+
+settings-shortcuts-filter-placeholder = Filter shortcuts by name, category, or key…
+shortcuts-cat-general = General
+shortcuts-cat-chat = Chat
+shortcuts-cat-inspector = Inspector & Navigation
+shortcuts-cat-plugins = App Plugins
+shortcuts-permission-mode = Switch Permission Mode
+shortcuts-pause-run = Pause Running Turn
+shortcuts-force-abort = Force Stop Run
+shortcuts-approve-once = Approve Tool Once
+shortcuts-approve-session = Approve Tool for Session
+shortcuts-reject-permission = Reject Tool Call
+
+settings-more-appearance = More Appearance Settings…
+sidebar-theme-tooltip = Quick Theme Switcher
+
+
 
 
 

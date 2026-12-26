@@ -5,6 +5,7 @@
 pub mod components;
 pub mod nav;
 pub mod tabs;
+pub mod theme_popover;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -59,6 +60,13 @@ pub struct SettingsWindow {
     pub active_tab: SettingsTab,
     pub selected_setup: SetupKey,
     pub search_input: Entity<TextInput>,
+    pub ui_font_input: Entity<TextInput>,
+    pub code_font_input: Entity<TextInput>,
+    pub custom_editor_input: Entity<TextInput>,
+    pub shortcuts_filter_input: Entity<TextInput>,
+    pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
+    pub agent_defaults_cache: Option<(Option<PathBuf>, Result<crate::pi_config::defaults::AgentDefaults, String>)>,
+    pub needs_reload_banner: bool,
     pub highlight_section: Option<SharedString>,
     pub preview_modal: Option<FilePreviewModal>,
     pub notice: Option<(String, Color)>,
@@ -67,6 +75,7 @@ pub struct SettingsWindow {
     content_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _highlight_task: Task<()>,
+    _editors_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,6 +88,27 @@ impl SettingsWindow {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let search_input = cx.new(|cx| TextInput::single_line(t!("settings-search-placeholder"), cx));
+        let settings_snapshot = Settings::get(cx).clone();
+        let ui_font_input = cx.new(|cx| {
+            let mut input = TextInput::single_line(".SystemUIFont", cx);
+            input.set_text(settings_snapshot.ui_font_family.clone(), cx);
+            input
+        });
+        let code_font_input = cx.new(|cx| {
+            let mut input = TextInput::single_line(crate::settings::DEFAULT_BUFFER_FONT, cx);
+            input.set_text(settings_snapshot.buffer_font_family.clone(), cx);
+            input
+        });
+        let custom_editor_input = cx.new(|cx| {
+            let mut input = TextInput::single_line(t!("settings-editor-custom-placeholder"), cx);
+            if !settings_snapshot.external_editor.eq_ignore_ascii_case("auto") {
+                input.set_text(settings_snapshot.external_editor.clone(), cx);
+            }
+            input
+        });
+        let shortcuts_filter_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-shortcuts-filter-placeholder"), cx)
+        });
         let runtime = AppBridge::runtime(cx);
 
         // Pick the active local project's setup if available, otherwise Default (`None`).
@@ -101,15 +131,35 @@ impl SettingsWindow {
             cx.observe_global::<crate::ui::Theme>(|_, cx| cx.notify()),
             cx.observe(&runtime, |_, _, cx| cx.notify()),
             cx.observe(&search_input, |_, _, cx| cx.notify()),
+            cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
         ];
         if let Some(plugins) = runtime.read(cx).plugins.as_ref().and_then(|w| w.upgrade()) {
             subscriptions.push(cx.observe(&plugins, |_, _, cx| cx.notify()));
         }
 
+        let custom_pref = settings_snapshot.external_editor.clone();
+        let probe_editors = cx.background_spawn(async move {
+            crate::platform::installed_external_editors(&custom_pref)
+        });
+        let editors_task = cx.spawn(async move |this, cx| {
+            let found = probe_editors.await;
+            let _ = this.update(cx, |this, cx| {
+                this.installed_editors = found;
+                cx.notify();
+            });
+        });
+
         let mut this = Self {
             active_tab: initial_tab,
             selected_setup,
             search_input,
+            ui_font_input,
+            code_font_input,
+            custom_editor_input,
+            shortcuts_filter_input,
+            installed_editors: Vec::new(),
+            agent_defaults_cache: None,
+            needs_reload_banner: false,
             highlight_section: None,
             preview_modal: None,
             notice: None,
@@ -118,12 +168,79 @@ impl SettingsWindow {
             content_scroll: ScrollHandle::new(),
             focus_handle,
             _highlight_task: Task::ready(()),
+            _editors_task: editors_task,
             _subscriptions: subscriptions,
         };
         if let Some(key) = focus_key {
             this.pulse_highlight(key, cx);
         }
         this
+    }
+
+    pub fn commit_font_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let input = match key {
+            "ui_font_family" => &self.ui_font_input,
+            _ => &self.code_font_input,
+        };
+        let value = input.read(cx).text().trim().to_string();
+        if value.is_empty() {
+            let current = Settings::get(cx);
+            let fallback = if key == "ui_font_family" {
+                current.ui_font_family.clone()
+            } else {
+                current.buffer_font_family.clone()
+            };
+            input.update(cx, |field, cx| field.set_text(fallback, cx));
+            return;
+        }
+        crate::settings::set(cx, key, serde_json::json!(value));
+    }
+
+    pub fn commit_custom_editor(&mut self, cx: &mut Context<Self>) {
+        let value = self.custom_editor_input.read(cx).text().trim().to_string();
+        let next = if value.is_empty() { "auto" } else { &value };
+        crate::settings::set(cx, "external_editor", serde_json::json!(next));
+    }
+
+    pub fn ensure_agent_defaults_loaded(&mut self, cx: &mut Context<Self>) {
+        let dir = self.selected_agent_dir(cx);
+        let already = self
+            .agent_defaults_cache
+            .as_ref()
+            .is_some_and(|(cached_dir, _)| *cached_dir == dir);
+        if already {
+            return;
+        }
+        let loaded = match &dir {
+            Some(path) => crate::pi_config::defaults::load(path),
+            None => Ok(crate::pi_config::defaults::AgentDefaults::default()),
+        };
+        self.agent_defaults_cache = Some((dir, loaded));
+    }
+
+    pub fn apply_agent_defaults_result(
+        &mut self,
+        result: Result<crate::pi_config::defaults::AgentDefaults, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.selected_agent_dir(cx);
+        if result.is_ok() {
+            self.needs_reload_banner = true;
+        }
+        self.agent_defaults_cache = Some((dir, result));
+        cx.notify();
+    }
+
+    pub fn agent_defaults_ok(&self) -> Option<&crate::pi_config::defaults::AgentDefaults> {
+        self.agent_defaults_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().ok())
+    }
+
+    pub fn agent_defaults_err(&self) -> Option<&str> {
+        self.agent_defaults_cache
+            .as_ref()
+            .and_then(|(_, res)| res.as_ref().err().map(String::as_str))
     }
 
     pub fn select_tab(
@@ -620,6 +737,14 @@ impl Render for SettingsWindow {
                 )
         });
 
+        let reload_banner = self.needs_reload_banner.then(|| {
+            components::settings_reload_banner(
+                "settings-window-reload-banner",
+                t!("settings-reload-after-change"),
+                cx,
+            )
+        });
+
         let tab_body = tabs::render_tab(self, self.active_tab, tier, window, cx);
         let preview_overlay = self.preview_modal.as_ref().map(|modal| {
             render_file_preview_modal(
@@ -668,6 +793,7 @@ impl Render for SettingsWindow {
                                                 .gap(px(16.))
                                                 .children(error_banner)
                                                 .children(remote_banner)
+                                                .children(reload_banner)
                                                 .children(notice_banner)
                                                 .child(tab_body),
                                         ),

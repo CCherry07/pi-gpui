@@ -1,5 +1,10 @@
 //! Tab content dispatcher for `SettingsWindow`.
 
+pub mod appearance;
+pub mod composer;
+pub mod general;
+pub mod shortcuts;
+
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use super::SettingsWindow;
@@ -10,11 +15,15 @@ use crate::ui::prelude::*;
 pub fn render_tab(
     this: &mut SettingsWindow,
     tab: SettingsTab,
-    _tier: SettingsLayoutTier,
-    _window: &mut Window,
+    tier: SettingsLayoutTier,
+    window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     match tab {
+        SettingsTab::General => general::render(this, window, cx),
+        SettingsTab::Appearance => appearance::render(this, tier, window, cx),
+        SettingsTab::Composer => composer::render(this, window, cx),
+        SettingsTab::Shortcuts => shortcuts::render(this, window, cx),
         SettingsTab::Features => settings_placeholder_page(
             tab,
             "P1",
