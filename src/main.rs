@@ -28,6 +28,7 @@ mod markdown;
 mod open_url;
 mod pi;
 mod pi_auth;
+mod pi_config;
 mod pi_updates;
 mod place;
 mod platform;

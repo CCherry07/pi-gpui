@@ -1,0 +1,319 @@
+//! Cross-platform exclusive OS advisory file locking and atomic JSON object patching.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
+use std::thread;
+#[cfg(windows)]
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Exclusive OS advisory lock bound to `<target>.lock`.
+struct ExclusiveLock {
+    file: File,
+}
+
+impl ExclusiveLock {
+    fn acquire(target: &Path) -> Result<Self, String> {
+        if let Some(parent) = target.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("create directory {}: {error}", parent.display()))?;
+        }
+        let mut lock_name = target.as_os_str().to_os_string();
+        lock_name.push(".lock");
+        let lock_path = PathBuf::from(lock_name);
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|error| format!("open lock file {}: {error}", lock_path.display()))?;
+        lock_file_exclusive(&file)
+            .map_err(|error| format!("lock {}: {error}", lock_path.display()))?;
+        Ok(Self { file })
+    }
+}
+
+impl Drop for ExclusiveLock {
+    fn drop(&mut self) {
+        let _ = unlock_file(&self.file);
+    }
+}
+
+#[cfg(unix)]
+fn lock_file_exclusive(file: &File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    loop {
+        // SAFETY: `fd` is a valid open descriptor owned by `file` for the duration of this call.
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unlock_file(file: &File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` owns the descriptor until `Drop` completes.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn lock_file_exclusive(file: &File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::LockFile;
+
+    let handle = HANDLE(file.as_raw_handle());
+    for attempt in 0..500 {
+        // SAFETY: `handle` is an open Win32 file handle owned by `file`.
+        let result = unsafe { LockFile(handle, 0, 0, u32::MAX, u32::MAX) };
+        if result.is_ok() {
+            return Ok(());
+        }
+        if attempt + 1 == 500 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for exclusive file lock",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    unreachable!()
+}
+
+#[cfg(windows)]
+fn unlock_file(file: &File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::UnlockFile;
+
+    let handle = HANDLE(file.as_raw_handle());
+    // SAFETY: `handle` was locked by `lock_file_exclusive` and remains open.
+    unsafe { UnlockFile(handle, 0, 0, u32::MAX, u32::MAX) }
+        .map_err(|error| io::Error::other(error.to_string()))
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    persisted: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            persisted: false,
+        }
+    }
+
+    fn persist(mut self) {
+        self.persisted = true;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if !self.persisted {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Reads a JSON object from `path`, returning an empty map if the file does not
+/// exist yet, or an error if the file is unreadable, malformed, or not an object.
+pub fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(format!(
+            "{} must contain a top-level JSON object",
+            path.display()
+        )),
+    }
+}
+
+/// Acquires an exclusive advisory lock on `<path>.lock`, reads `path` (or starts
+/// from `{}` if absent), applies `mutate`, writes atomically via a temp file +
+/// rename, and returns the updated object.
+pub fn patch_json_file<F>(path: &Path, mutate: F) -> Result<Map<String, Value>, String>
+where
+    F: FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+{
+    let _lock = ExclusiveLock::acquire(path)?;
+    let mut map = read_json_object(path)?;
+    mutate(&mut map)?;
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(map.clone()))
+        .map_err(|error| format!("serialize {}: {error}", path.display()))?;
+    rendered.push('\n');
+    write_atomic(path, rendered.as_bytes())?;
+    Ok(map)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("create directory {}: {error}", parent.display()))?;
+
+    let stem = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{stem}.{}-{seq}.tmp", std::process::id()));
+    let guard = TempFileGuard::new(tmp_path.clone());
+
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|error| format!("create temp file {}: {error}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("write temp file {}: {error}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("sync temp file {}: {error}", tmp_path.display()))?;
+    }
+
+    rename_with_retry(&tmp_path, path)
+        .map_err(|error| format!("replace {}: {error}", path.display()))?;
+    guard.persist();
+
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..3 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < 2 && error.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pi-code-lock-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn patch_preserves_unknown_keys_and_cleans_temp_files() {
+        let dir = temp_dir("preserve");
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"unknownTop": {"nested": 42}, "compaction": {"enabled": true, "extra": "keep"}}"#,
+        )
+        .unwrap();
+
+        let result = patch_json_file(&path, |map| {
+            let compaction = map
+                .entry("compaction")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| "compaction not object".to_string())?;
+            compaction.insert("reserveTokens".into(), json!(8192));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(result["unknownTop"]["nested"], json!(42));
+        assert_eq!(result["compaction"]["extra"], json!("keep"));
+        assert_eq!(result["compaction"]["reserveTokens"], json!(8192));
+
+        let on_disk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["unknownTop"]["nested"], json!(42));
+        assert_eq!(on_disk["compaction"]["extra"], json!("keep"));
+        assert_eq!(on_disk["compaction"]["reserveTokens"], json!(8192));
+
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "leftover tmp files: {leftover_tmps:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_or_non_object_file_fails_without_truncating() {
+        let dir = temp_dir("corrupt");
+        let bad_json = dir.join("bad.json");
+        let original_bad = "{ not valid json";
+        fs::write(&bad_json, original_bad).unwrap();
+        assert!(patch_json_file(&bad_json, |_| Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&bad_json).unwrap(), original_bad);
+
+        let array_json = dir.join("array.json");
+        let original_array = "[1, 2]";
+        fs::write(&array_json, original_array).unwrap();
+        assert!(patch_json_file(&array_json, |_| Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&array_json).unwrap(), original_array);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
