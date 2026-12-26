@@ -1264,6 +1264,21 @@ session-info-cap-unavailable = 不可用
 session-info-commands-empty = 当前尚未加载斜杠命令或技能。
 session-info-open-full = 查看会话信息 →
 
+## 主题预设
+
+settings-preset-pie-sub = 纯净白与石墨灰
+settings-preset-pure-black-sub = 高对比 OLED 纯黑
+settings-preset-vesper-sub = 黑曜石与暖琥珀
+settings-preset-forge-sub = 暖陶浅色 · 锻铜深色
+settings-preset-rust-sub = 羊皮纸浅色 · 铸铁深色
+settings-preset-ink-sub = 宣纸浅色 · 青瓷墨色
+settings-preset-geist-sub = 极简单色与冰蓝
+settings-preset-ayu-sub = 深海蓝与琥珀金
+settings-preset-tokyo-night-sub = 钴蓝、薰衣草与青色
+settings-preset-catppuccin-sub = 拿铁与摩卡柔和粉彩
+settings-preset-emerald-sub = 森林翡翠与石板灰
+
+
 
 
 

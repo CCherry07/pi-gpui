@@ -8,9 +8,780 @@
 use gpui::{App, Global, Hsla, Rgba, SharedString, rgba};
 pub use gpuicn::{ThemeMode as UiThemeMode, UiTheme};
 
-/// Built-in shadcn / `gpuicn` presets available in Settings.
-const PRESETS: &[(&str, &str)] = &[
-    ("pie", "Pie"),
+/// Six-swatch preview colors used by the Appearance preset gallery and the
+/// sidebar theme quick-switcher popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemePreviewSwatches {
+    pub background: u32,
+    pub surface: u32,
+    pub accent: u32,
+    pub foreground: u32,
+    pub user_bubble: u32,
+    pub keyword: u32,
+    pub string: u32,
+}
+
+/// Metadata for a built-in dual-track theme preset.
+#[derive(Clone, Copy)]
+pub struct ThemePresetMeta {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub subtitle: fn() -> String,
+    pub light: ThemePreviewSwatches,
+    pub dark: ThemePreviewSwatches,
+}
+
+#[derive(Clone, Copy)]
+struct PieModeSpec {
+    background: u32,
+    surface: u32,
+    accent: u32,
+    foreground: u32,
+    user_bubble: u32,
+    selection_bg: u32,
+    diff_added: u32,
+    diff_removed: u32,
+    heading: u32,
+    link: u32,
+    inline_code: u32,
+    inline_code_bg: u32,
+    quote: u32,
+    quote_border: u32,
+    hr: u32,
+    list_bullet: u32,
+    keyword: u32,
+    r#type: u32,
+    string: u32,
+    number: u32,
+    comment: u32,
+    function: u32,
+    attribute: u32,
+}
+
+impl PieModeSpec {
+    const fn swatches(&self) -> ThemePreviewSwatches {
+        ThemePreviewSwatches {
+            background: self.background,
+            surface: self.surface,
+            accent: self.accent,
+            foreground: self.foreground,
+            user_bubble: self.user_bubble,
+            keyword: self.keyword,
+            string: self.string,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PiePresetSpec {
+    id: &'static str,
+    light: PieModeSpec,
+    dark: PieModeSpec,
+}
+
+const PIE_SPECS: &[PiePresetSpec] = &[
+    PiePresetSpec {
+        id: "pie",
+        light: PieModeSpec {
+            background: 0xFFFFFF,
+            surface: 0xFAFAFA,
+            accent: 0x007AFF,
+            foreground: 0x1C1C1E,
+            user_bubble: 0xE7F3FF,
+            selection_bg: 0xB3D6FF,
+            diff_added: 0x268547,
+            diff_removed: 0xB83338,
+            heading: 0x1C1C1E,
+            link: 0x0969DA,
+            inline_code: 0x242426,
+            inline_code_bg: 0xF1F1F1,
+            quote: 0x707070,
+            quote_border: 0xE8E8E8,
+            hr: 0xE8E8E8,
+            list_bullet: 0x1C1C1E,
+            keyword: 0x9B2393,
+            r#type: 0x0B4F79,
+            string: 0xC41A16,
+            number: 0x1C00CF,
+            comment: 0x6A737D,
+            function: 0x326D74,
+            attribute: 0x5C2699,
+        },
+        dark: PieModeSpec {
+            background: 0x171717,
+            surface: 0x1E1E1E,
+            accent: 0x3B9EFF,
+            foreground: 0xEBEBF0,
+            user_bubble: 0x223953,
+            selection_bg: 0x264363,
+            diff_added: 0x63B07A,
+            diff_removed: 0xCC666B,
+            heading: 0xE8E8EC,
+            link: 0x58A6FF,
+            inline_code: 0xE4E4E8,
+            inline_code_bg: 0x2A2A2A,
+            quote: 0x9E9E9E,
+            quote_border: 0x2E2E2E,
+            hr: 0x2E2E2E,
+            list_bullet: 0xE8E8EC,
+            keyword: 0xFC5FA3,
+            r#type: 0x9EF1DD,
+            string: 0xFC6A5D,
+            number: 0xD0BF69,
+            comment: 0x7F8C98,
+            function: 0x67B7A4,
+            attribute: 0xA167E6,
+        },
+    },
+    PiePresetSpec {
+        id: "pure-black",
+        light: PieModeSpec {
+            background: 0xFFFFFF,
+            surface: 0xF5F5F7,
+            accent: 0x0066FF,
+            foreground: 0x0F1115,
+            user_bubble: 0xE6F0FF,
+            selection_bg: 0xCFE2FF,
+            diff_added: 0x15803D,
+            diff_removed: 0xDC2626,
+            heading: 0x000000,
+            link: 0x0066FF,
+            inline_code: 0xA626A4,
+            inline_code_bg: 0xF0F2F5,
+            quote: 0x525866,
+            quote_border: 0xCBD0D8,
+            hr: 0xE0E3E8,
+            list_bullet: 0x8A909E,
+            keyword: 0x9B2393,
+            r#type: 0x0B4F79,
+            string: 0xC41A16,
+            number: 0x1C00CF,
+            comment: 0x6A737D,
+            function: 0x2B6CB0,
+            attribute: 0x5C2699,
+        },
+        dark: PieModeSpec {
+            background: 0x000000,
+            surface: 0x0E0E10,
+            accent: 0x58A6FF,
+            foreground: 0xF2F4F8,
+            user_bubble: 0x152236,
+            selection_bg: 0x1B2B45,
+            diff_added: 0x56D364,
+            diff_removed: 0xF85149,
+            heading: 0xFFFFFF,
+            link: 0x58A6FF,
+            inline_code: 0x79C0FF,
+            inline_code_bg: 0x161B22,
+            quote: 0x9CA3AF,
+            quote_border: 0x30363D,
+            hr: 0x262B32,
+            list_bullet: 0x6E7681,
+            keyword: 0xFF7B72,
+            r#type: 0x79C0FF,
+            string: 0xA5D6FF,
+            number: 0xD2A8FF,
+            comment: 0x8B949E,
+            function: 0xD2A8FF,
+            attribute: 0xFFA657,
+        },
+    },
+    PiePresetSpec {
+        id: "vesper",
+        light: PieModeSpec {
+            background: 0xFCFBF8,
+            surface: 0xF3F0EA,
+            accent: 0xB45309,
+            foreground: 0x1C1917,
+            user_bubble: 0xF5ECE0,
+            selection_bg: 0xEAE4DA,
+            diff_added: 0x0F766E,
+            diff_removed: 0xC8333A,
+            heading: 0x0C0A09,
+            link: 0x0F766E,
+            inline_code: 0xB45309,
+            inline_code_bg: 0xF0EAE0,
+            quote: 0x57534E,
+            quote_border: 0xC6BEB2,
+            hr: 0xDDD7CC,
+            list_bullet: 0x8C857B,
+            keyword: 0xB45309,
+            r#type: 0x1C1917,
+            string: 0x0F766E,
+            number: 0x9A3412,
+            comment: 0x78716C,
+            function: 0xA16207,
+            attribute: 0x7E22CE,
+        },
+        dark: PieModeSpec {
+            background: 0x101010,
+            surface: 0x171717,
+            accent: 0xFFC799,
+            foreground: 0xEAEAEA,
+            user_bubble: 0x241F1A,
+            selection_bg: 0x2A2724,
+            diff_added: 0x99FFE4,
+            diff_removed: 0xFF8080,
+            heading: 0xFFFFFF,
+            link: 0x99FFE4,
+            inline_code: 0xFFC799,
+            inline_code_bg: 0x22201D,
+            quote: 0x9C9C9C,
+            quote_border: 0x525252,
+            hr: 0x525252,
+            list_bullet: 0x737373,
+            keyword: 0xFFC799,
+            r#type: 0xFFFFFF,
+            string: 0x99FFE4,
+            number: 0xFFC799,
+            comment: 0x737373,
+            function: 0xFFE0B5,
+            attribute: 0xD4A8FF,
+        },
+    },
+    PiePresetSpec {
+        id: "forge",
+        light: PieModeSpec {
+            background: 0xF7F4EE,
+            surface: 0xEFEAE0,
+            accent: 0xB3451C,
+            foreground: 0x1D1E20,
+            user_bubble: 0xF1E6DC,
+            selection_bg: 0xE2EAF0,
+            diff_added: 0x1B6F50,
+            diff_removed: 0xBD2E36,
+            heading: 0x111214,
+            link: 0x256F9C,
+            inline_code: 0x9E3C16,
+            inline_code_bg: 0xE9E2D4,
+            quote: 0x5C5E64,
+            quote_border: 0xBCB7AC,
+            hr: 0xBCB7AC,
+            list_bullet: 0x9A958B,
+            keyword: 0xB3451C,
+            r#type: 0x945A14,
+            string: 0x247044,
+            number: 0x99600B,
+            comment: 0x7D7F86,
+            function: 0x256F9C,
+            attribute: 0x6B4C9A,
+        },
+        dark: PieModeSpec {
+            background: 0x121316,
+            surface: 0x181A1F,
+            accent: 0xF28C57,
+            foreground: 0xE8E6E1,
+            user_bubble: 0x25201E,
+            selection_bg: 0x222933,
+            diff_added: 0x5CC99B,
+            diff_removed: 0xEE6D6B,
+            heading: 0xF6F4EF,
+            link: 0x62B2DB,
+            inline_code: 0xF5BC69,
+            inline_code_bg: 0x242122,
+            quote: 0x90949E,
+            quote_border: 0x41454F,
+            hr: 0x41454F,
+            list_bullet: 0x525763,
+            keyword: 0xF28C57,
+            r#type: 0xF5BC69,
+            string: 0x7FD6AB,
+            number: 0xF4B742,
+            comment: 0x666B76,
+            function: 0x62B2DB,
+            attribute: 0xB58AE0,
+        },
+    },
+    PiePresetSpec {
+        id: "rust",
+        light: PieModeSpec {
+            background: 0xEFECE4,
+            surface: 0xE4DFD4,
+            accent: 0xB7410E,
+            foreground: 0x2A2623,
+            user_bubble: 0xE8DDD1,
+            selection_bg: 0xDFD7C8,
+            diff_added: 0x246B40,
+            diff_removed: 0xB5282C,
+            heading: 0x1C1816,
+            link: 0x226285,
+            inline_code: 0x8F3112,
+            inline_code_bg: 0xDFD8CA,
+            quote: 0x5D554E,
+            quote_border: 0xB7AFA2,
+            hr: 0xB7AFA2,
+            list_bullet: 0x948B7E,
+            keyword: 0xA3370C,
+            r#type: 0x8C5408,
+            string: 0x246B40,
+            number: 0x9C4416,
+            comment: 0x7A7168,
+            function: 0x226285,
+            attribute: 0x8C5408,
+        },
+        dark: PieModeSpec {
+            background: 0x151312,
+            surface: 0x1C1917,
+            accent: 0xEC6F3C,
+            foreground: 0xE6DFD5,
+            user_bubble: 0x261D18,
+            selection_bg: 0x2A231F,
+            diff_added: 0x74CF84,
+            diff_removed: 0xEF6660,
+            heading: 0xF5EFE6,
+            link: 0x67B8A8,
+            inline_code: 0xDEA584,
+            inline_code_bg: 0x27201C,
+            quote: 0x968D84,
+            quote_border: 0x47403B,
+            hr: 0x47403B,
+            list_bullet: 0x5C544D,
+            keyword: 0xEC6F3C,
+            r#type: 0xEAB563,
+            string: 0x88CC8A,
+            number: 0xF09A6E,
+            comment: 0x6E665E,
+            function: 0xDEA584,
+            attribute: 0xEAB563,
+        },
+    },
+    PiePresetSpec {
+        id: "ink",
+        light: PieModeSpec {
+            background: 0xFFFCF0,
+            surface: 0xF2F0E5,
+            accent: 0x205EA6,
+            foreground: 0x181715,
+            user_bubble: 0xF4EBE1,
+            selection_bg: 0xE2EAF2,
+            diff_added: 0x24837B,
+            diff_removed: 0xAF3029,
+            heading: 0x100F0F,
+            link: 0x205EA6,
+            inline_code: 0x9A3412,
+            inline_code_bg: 0xECE8DC,
+            quote: 0x575550,
+            quote_border: 0xA39F96,
+            hr: 0xA39F96,
+            list_bullet: 0x78756E,
+            keyword: 0x205EA6,
+            r#type: 0x9A3412,
+            string: 0x66800B,
+            number: 0xBC5215,
+            comment: 0x78756E,
+            function: 0x5E409D,
+            attribute: 0xBC5215,
+        },
+        dark: PieModeSpec {
+            background: 0x131516,
+            surface: 0x191C1E,
+            accent: 0x6EC4B8,
+            foreground: 0xE6E4DD,
+            user_bubble: 0x24211C,
+            selection_bg: 0x1E2A29,
+            diff_added: 0x78C78E,
+            diff_removed: 0xE06D6E,
+            heading: 0xF3F1EB,
+            link: 0x7BB5DC,
+            inline_code: 0x85D6CA,
+            inline_code_bg: 0x1F2728,
+            quote: 0x8F9693,
+            quote_border: 0x414946,
+            hr: 0x414946,
+            list_bullet: 0x505956,
+            keyword: 0xE0A96D,
+            r#type: 0xD8C79A,
+            string: 0x8FD19E,
+            number: 0xE0A96D,
+            comment: 0x656D6A,
+            function: 0x6EC4B8,
+            attribute: 0xD8C79A,
+        },
+    },
+    PiePresetSpec {
+        id: "geist",
+        light: PieModeSpec {
+            background: 0xFFFFFF,
+            surface: 0xFAFAFA,
+            accent: 0x0070F3,
+            foreground: 0x171717,
+            user_bubble: 0xEBF5FF,
+            selection_bg: 0xDCEBFF,
+            diff_added: 0x1A7F37,
+            diff_removed: 0xE5484D,
+            heading: 0x000000,
+            link: 0x0070F3,
+            inline_code: 0x0062D6,
+            inline_code_bg: 0xF0F4F8,
+            quote: 0x666666,
+            quote_border: 0xD4D4D8,
+            hr: 0xE4E4E7,
+            list_bullet: 0x8F8F98,
+            keyword: 0x0070F3,
+            r#type: 0x171717,
+            string: 0x0E8A5F,
+            number: 0x0062D6,
+            comment: 0x71717A,
+            function: 0x7928CA,
+            attribute: 0x7928CA,
+        },
+        dark: PieModeSpec {
+            background: 0x0A0A0A,
+            surface: 0x141416,
+            accent: 0x52A8FF,
+            foreground: 0xEDEDED,
+            user_bubble: 0x151E2C,
+            selection_bg: 0x1C2433,
+            diff_added: 0x45D483,
+            diff_removed: 0xFF6166,
+            heading: 0xFFFFFF,
+            link: 0x52A8FF,
+            inline_code: 0x79C0FF,
+            inline_code_bg: 0x1B212B,
+            quote: 0xA1A1AA,
+            quote_border: 0x52525B,
+            hr: 0x52525B,
+            list_bullet: 0x71717A,
+            keyword: 0x52A8FF,
+            r#type: 0xFFFFFF,
+            string: 0x6EE7B7,
+            number: 0x79C0FF,
+            comment: 0x71717A,
+            function: 0xC4B5FD,
+            attribute: 0xC4B5FD,
+        },
+    },
+    PiePresetSpec {
+        id: "ayu",
+        light: PieModeSpec {
+            background: 0xFAFAFA,
+            surface: 0xF3F4F5,
+            accent: 0xD97706,
+            foreground: 0x3D424D,
+            user_bubble: 0xFBF0E4,
+            selection_bg: 0xE4EEF7,
+            diff_added: 0x3D8B27,
+            diff_removed: 0xC93B42,
+            heading: 0x1F2430,
+            link: 0x2574A9,
+            inline_code: 0xD95C00,
+            inline_code_bg: 0xEFECE6,
+            quote: 0x6C7680,
+            quote_border: 0xD2D6DC,
+            hr: 0xE1E4E8,
+            list_bullet: 0x939CA6,
+            keyword: 0xD95C00,
+            r#type: 0x2574A9,
+            string: 0x5B8C1B,
+            number: 0x8246BF,
+            comment: 0x828C99,
+            function: 0xC27810,
+            attribute: 0xB85124,
+        },
+        dark: PieModeSpec {
+            background: 0x0F1419,
+            surface: 0x151B22,
+            accent: 0xFFB454,
+            foreground: 0xD0D7DE,
+            user_bubble: 0x211D18,
+            selection_bg: 0x1D2836,
+            diff_added: 0xAAD94C,
+            diff_removed: 0xF07178,
+            heading: 0xF3F4F5,
+            link: 0x59C2FF,
+            inline_code: 0xFF8F40,
+            inline_code_bg: 0x1D242D,
+            quote: 0x828E9B,
+            quote_border: 0x323C48,
+            hr: 0x323C48,
+            list_bullet: 0x4A5564,
+            keyword: 0xFF8F40,
+            r#type: 0x59C2FF,
+            string: 0xAAD94C,
+            number: 0xD2A6FF,
+            comment: 0x636E7B,
+            function: 0xFFB454,
+            attribute: 0xF29668,
+        },
+    },
+    PiePresetSpec {
+        id: "tokyo-night",
+        light: PieModeSpec {
+            background: 0xF7F8FC,
+            surface: 0xECEFF8,
+            accent: 0x2E7DE9,
+            foreground: 0x24283B,
+            user_bubble: 0xE2ECFE,
+            selection_bg: 0xD6E2F9,
+            diff_added: 0x248A5A,
+            diff_removed: 0xC93652,
+            heading: 0x2E5BBF,
+            link: 0x0F7A94,
+            inline_code: 0x117A65,
+            inline_code_bg: 0xE8EDF7,
+            quote: 0x616885,
+            quote_border: 0xBAC2DC,
+            hr: 0xD2D8EA,
+            list_bullet: 0x8A92AE,
+            keyword: 0x7847BD,
+            r#type: 0x0F7A94,
+            string: 0x487A2B,
+            number: 0xB15C00,
+            comment: 0x7A8299,
+            function: 0x2E5BBF,
+            attribute: 0x9A6B16,
+        },
+        dark: PieModeSpec {
+            background: 0x1A1B26,
+            surface: 0x16161E,
+            accent: 0x7DCFFF,
+            foreground: 0xD5DDF8,
+            user_bubble: 0x232A42,
+            selection_bg: 0x283457,
+            diff_added: 0x9ECE6A,
+            diff_removed: 0xF7768E,
+            heading: 0x7AA2F7,
+            link: 0x7DCFFF,
+            inline_code: 0x73DACA,
+            inline_code_bg: 0x252A40,
+            quote: 0x9AA5CE,
+            quote_border: 0x565F89,
+            hr: 0x565F89,
+            list_bullet: 0x565F89,
+            keyword: 0xBB9AF7,
+            r#type: 0x2AC3DE,
+            string: 0x9ECE6A,
+            number: 0xFF9E64,
+            comment: 0x6F7BB6,
+            function: 0x7AA2F7,
+            attribute: 0xE0AF68,
+        },
+    },
+    PiePresetSpec {
+        id: "catppuccin",
+        light: PieModeSpec {
+            background: 0xEFF1F5,
+            surface: 0xE6E9EF,
+            accent: 0x8839EF,
+            foreground: 0x4C4F69,
+            user_bubble: 0xE3DBF8,
+            selection_bg: 0xD8DFEE,
+            diff_added: 0x40A02B,
+            diff_removed: 0xD20F39,
+            heading: 0x1E66F5,
+            link: 0x04A5E5,
+            inline_code: 0x179299,
+            inline_code_bg: 0xE3E7F0,
+            quote: 0x6C6F85,
+            quote_border: 0xACB0BE,
+            hr: 0xCCD0DA,
+            list_bullet: 0x8C8FA1,
+            keyword: 0x8839EF,
+            r#type: 0xDF8E1D,
+            string: 0x40A02B,
+            number: 0xFE640B,
+            comment: 0x7C7F93,
+            function: 0x1E66F5,
+            attribute: 0x179299,
+        },
+        dark: PieModeSpec {
+            background: 0x1E1E2E,
+            surface: 0x181825,
+            accent: 0xCBA6F7,
+            foreground: 0xDCE3FA,
+            user_bubble: 0x282D46,
+            selection_bg: 0x313244,
+            diff_added: 0xA6E3A1,
+            diff_removed: 0xF38BA8,
+            heading: 0xB4BEFE,
+            link: 0x89DCEB,
+            inline_code: 0x94E2D5,
+            inline_code_bg: 0x2C2D40,
+            quote: 0xA6ADC8,
+            quote_border: 0x6C7086,
+            hr: 0x6C7086,
+            list_bullet: 0x6C7086,
+            keyword: 0xCBA6F7,
+            r#type: 0xF9E2AF,
+            string: 0xA6E3A1,
+            number: 0xFAB387,
+            comment: 0x7F849C,
+            function: 0x89B4FA,
+            attribute: 0x94E2D5,
+        },
+    },
+    PiePresetSpec {
+        id: "emerald",
+        light: PieModeSpec {
+            background: 0xF6FAF8,
+            surface: 0xEBF3EE,
+            accent: 0x059669,
+            foreground: 0x162620,
+            user_bubble: 0xDFF3EA,
+            selection_bg: 0xD4ECE2,
+            diff_added: 0x059669,
+            diff_removed: 0xDC2626,
+            heading: 0x064E3B,
+            link: 0x0284C7,
+            inline_code: 0x047857,
+            inline_code_bg: 0xE3F0EA,
+            quote: 0x4B6359,
+            quote_border: 0xB4CBC0,
+            hr: 0xCFE0D8,
+            list_bullet: 0x749184,
+            keyword: 0x059669,
+            r#type: 0x0284C7,
+            string: 0x15803D,
+            number: 0xB45309,
+            comment: 0x6E847A,
+            function: 0x0369A1,
+            attribute: 0x0D9488,
+        },
+        dark: PieModeSpec {
+            background: 0x111614,
+            surface: 0x171D1A,
+            accent: 0x3ECF8E,
+            foreground: 0xE6EEE9,
+            user_bubble: 0x172620,
+            selection_bg: 0x1C2B24,
+            diff_added: 0x3ECF8E,
+            diff_removed: 0xF87171,
+            heading: 0xD1FAE5,
+            link: 0x7DD3FC,
+            inline_code: 0x6EE7B7,
+            inline_code_bg: 0x1B2922,
+            quote: 0x94A89E,
+            quote_border: 0x4C5E56,
+            hr: 0x4C5E56,
+            list_bullet: 0x6C8077,
+            keyword: 0x3ECF8E,
+            r#type: 0x93C5FD,
+            string: 0xA7F3D0,
+            number: 0xFCD34D,
+            comment: 0x6C8077,
+            function: 0x7DD3FC,
+            attribute: 0xA7F3D0,
+        },
+    },
+];
+
+fn sub_pie() -> String {
+    t!("settings-preset-pie-sub")
+}
+fn sub_pure_black() -> String {
+    t!("settings-preset-pure-black-sub")
+}
+fn sub_vesper() -> String {
+    t!("settings-preset-vesper-sub")
+}
+fn sub_forge() -> String {
+    t!("settings-preset-forge-sub")
+}
+fn sub_rust() -> String {
+    t!("settings-preset-rust-sub")
+}
+fn sub_ink() -> String {
+    t!("settings-preset-ink-sub")
+}
+fn sub_geist() -> String {
+    t!("settings-preset-geist-sub")
+}
+fn sub_ayu() -> String {
+    t!("settings-preset-ayu-sub")
+}
+fn sub_tokyo_night() -> String {
+    t!("settings-preset-tokyo-night-sub")
+}
+fn sub_catppuccin() -> String {
+    t!("settings-preset-catppuccin-sub")
+}
+fn sub_emerald() -> String {
+    t!("settings-preset-emerald-sub")
+}
+
+/// The 11 built-in dual-track presets surfaced in Appearance & the theme popover.
+const PRESET_METAS: &[ThemePresetMeta] = &[
+    ThemePresetMeta {
+        id: "pie",
+        label: "Pie",
+        subtitle: sub_pie,
+        light: PIE_SPECS[0].light.swatches(),
+        dark: PIE_SPECS[0].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "pure-black",
+        label: "Pure Black",
+        subtitle: sub_pure_black,
+        light: PIE_SPECS[1].light.swatches(),
+        dark: PIE_SPECS[1].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "vesper",
+        label: "Vesper",
+        subtitle: sub_vesper,
+        light: PIE_SPECS[2].light.swatches(),
+        dark: PIE_SPECS[2].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "forge",
+        label: "Forge",
+        subtitle: sub_forge,
+        light: PIE_SPECS[3].light.swatches(),
+        dark: PIE_SPECS[3].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "rust",
+        label: "Rust",
+        subtitle: sub_rust,
+        light: PIE_SPECS[4].light.swatches(),
+        dark: PIE_SPECS[4].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "ink",
+        label: "Ink",
+        subtitle: sub_ink,
+        light: PIE_SPECS[5].light.swatches(),
+        dark: PIE_SPECS[5].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "geist",
+        label: "Geist",
+        subtitle: sub_geist,
+        light: PIE_SPECS[6].light.swatches(),
+        dark: PIE_SPECS[6].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "ayu",
+        label: "Ayu",
+        subtitle: sub_ayu,
+        light: PIE_SPECS[7].light.swatches(),
+        dark: PIE_SPECS[7].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "tokyo-night",
+        label: "Tokyo Night",
+        subtitle: sub_tokyo_night,
+        light: PIE_SPECS[8].light.swatches(),
+        dark: PIE_SPECS[8].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "catppuccin",
+        label: "Catppuccin",
+        subtitle: sub_catppuccin,
+        light: PIE_SPECS[9].light.swatches(),
+        dark: PIE_SPECS[9].dark.swatches(),
+    },
+    ThemePresetMeta {
+        id: "emerald",
+        label: "Emerald",
+        subtitle: sub_emerald,
+        light: PIE_SPECS[10].light.swatches(),
+        dark: PIE_SPECS[10].dark.swatches(),
+    },
+];
+
+/// Legacy shadcn presets kept for backward compatibility in `settings.json`.
+const LEGACY_PRESETS: &[(&str, &str)] = &[
     ("neutral", "Neutral"),
     ("zinc", "Zinc"),
     ("slate", "Slate"),
@@ -229,25 +1000,114 @@ const PIE_CSS: &str = r#"
 }
 "#;
 
-/// All built-in `gpuicn` palette presets `(id, display_name)`.
-pub fn presets() -> impl Iterator<Item = (&'static str, &'static str)> {
-    PRESETS.iter().copied()
+/// All 11 built-in dual-track Pie presets with swatch previews and localized subtitles.
+pub fn preset_metas() -> &'static [ThemePresetMeta] {
+    PRESET_METAS
 }
 
-/// Resolves a preset identifier or display name (case-insensitive).
+/// All built-in palette presets `(id, display_name)` shown in Settings.
+pub fn presets() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PRESET_METAS.iter().map(|meta| (meta.id, meta.label))
+}
+
+/// Resolves a preset identifier or display name (case-insensitive), including
+/// legacy shadcn presets (`neutral`, `zinc`, `slate`, `stone`).
 pub fn preset_id(name: &str) -> Option<&'static str> {
     let key = name.trim();
-    PRESETS.iter().find_map(|&(id, label)| {
-        (id.eq_ignore_ascii_case(key) || label.eq_ignore_ascii_case(key)).then_some(id)
-    })
+    PRESET_METAS
+        .iter()
+        .find_map(|meta| {
+            (meta.id.eq_ignore_ascii_case(key) || meta.label.eq_ignore_ascii_case(key))
+                .then_some(meta.id)
+        })
+        .or_else(|| {
+            LEGACY_PRESETS.iter().find_map(|&(id, label)| {
+                (id.eq_ignore_ascii_case(key) || label.eq_ignore_ascii_case(key)).then_some(id)
+            })
+        })
 }
 
 /// Display label for a preset identifier.
 pub fn preset_label(id: &str) -> &'static str {
-    PRESETS
+    PRESET_METAS
         .iter()
-        .find_map(|&(preset, label)| (preset == id).then_some(label))
+        .find_map(|meta| (meta.id == id).then_some(meta.label))
+        .or_else(|| {
+            LEGACY_PRESETS
+                .iter()
+                .find_map(|&(preset, label)| (preset == id).then_some(label))
+        })
         .unwrap_or("Pie")
+}
+
+fn pie_preset_spec(preset: &str) -> Option<&'static PiePresetSpec> {
+    PIE_SPECS
+        .iter()
+        .find(|spec| spec.id.eq_ignore_ascii_case(preset))
+}
+
+fn css_for_pie_spec(spec: &PiePresetSpec) -> String {
+    let block = |m: &PieModeSpec, warning: u32| {
+        format!(
+            "  --background: #{:06x};\n\
+             \x20 --foreground: #{:06x};\n\
+             \x20 --card: #{:06x};\n\
+             \x20 --card-foreground: #{:06x};\n\
+             \x20 --popover: #{:06x};\n\
+             \x20 --popover-foreground: #{:06x};\n\
+             \x20 --primary: #{:06x};\n\
+             \x20 --primary-foreground: #{:06x};\n\
+             \x20 --secondary: #{:06x};\n\
+             \x20 --secondary-foreground: #{:06x};\n\
+             \x20 --muted: #{:06x};\n\
+             \x20 --muted-foreground: #{:06x};\n\
+             \x20 --accent: #{:06x};\n\
+             \x20 --accent-foreground: #{:06x};\n\
+             \x20 --info: #{:06x};\n\
+             \x20 --success: #{:06x};\n\
+             \x20 --warning: #{:06x};\n\
+             \x20 --destructive: #{:06x};\n\
+             \x20 --border: #{:06x};\n\
+             \x20 --input: #{:06x};\n\
+             \x20 --ring: #{:06x};\n\
+             \x20 --sidebar: #{:06x};\n\
+             \x20 --sidebar-foreground: #{:06x};\n\
+             \x20 --sidebar-accent: #{:06x};\n\
+             \x20 --sidebar-accent-foreground: #{:06x};\n\
+             \x20 --sidebar-border: #{:06x};\n",
+            m.background,
+            m.foreground,
+            m.surface,
+            m.foreground,
+            m.surface,
+            m.foreground,
+            m.foreground,
+            m.background,
+            m.inline_code_bg,
+            m.foreground,
+            m.surface,
+            m.quote,
+            m.inline_code_bg,
+            m.foreground,
+            m.accent,
+            m.diff_added,
+            warning,
+            m.diff_removed,
+            m.hr,
+            m.quote_border,
+            m.accent,
+            m.surface,
+            m.foreground,
+            m.inline_code_bg,
+            m.foreground,
+            m.hr,
+        )
+    };
+    format!(
+        ":root {{\n{}}}\n.dark {{\n{}}}\n",
+        block(&spec.light, 0xc97310),
+        block(&spec.dark, 0xf0a444)
+    )
 }
 
 /// Builds a pure `gpuicn::UiTheme` for `preset` and `dark`.
@@ -257,17 +1117,62 @@ pub fn build_ui_theme(preset: &str, dark: bool) -> UiTheme {
     } else {
         UiThemeMode::Light
     };
-    let css = match preset {
-        "zinc" => Some(ZINC_CSS),
-        "slate" => Some(SLATE_CSS),
-        "stone" => Some(STONE_CSS),
-        "neutral" => None,
-        _ => Some(PIE_CSS),
-    };
-    match css.and_then(|src| UiTheme::from_shadcn_css(src, mode).ok()) {
-        Some(theme) => theme,
-        None if dark => UiTheme::neutral_dark(),
-        None => UiTheme::neutral_light(),
+    match preset {
+        "pie" => UiTheme::from_shadcn_css(PIE_CSS, mode).unwrap_or_else(|_| {
+            if dark {
+                UiTheme::neutral_dark()
+            } else {
+                UiTheme::neutral_light()
+            }
+        }),
+        "zinc" => UiTheme::from_shadcn_css(ZINC_CSS, mode).unwrap_or_else(|_| {
+            if dark {
+                UiTheme::neutral_dark()
+            } else {
+                UiTheme::neutral_light()
+            }
+        }),
+        "slate" => UiTheme::from_shadcn_css(SLATE_CSS, mode).unwrap_or_else(|_| {
+            if dark {
+                UiTheme::neutral_dark()
+            } else {
+                UiTheme::neutral_light()
+            }
+        }),
+        "stone" => UiTheme::from_shadcn_css(STONE_CSS, mode).unwrap_or_else(|_| {
+            if dark {
+                UiTheme::neutral_dark()
+            } else {
+                UiTheme::neutral_light()
+            }
+        }),
+        "neutral" => {
+            if dark {
+                UiTheme::neutral_dark()
+            } else {
+                UiTheme::neutral_light()
+            }
+        }
+        other => {
+            if let Some(spec) = pie_preset_spec(other) {
+                let css = css_for_pie_spec(spec);
+                UiTheme::from_shadcn_css(&css, mode).unwrap_or_else(|_| {
+                    if dark {
+                        UiTheme::neutral_dark()
+                    } else {
+                        UiTheme::neutral_light()
+                    }
+                })
+            } else {
+                UiTheme::from_shadcn_css(PIE_CSS, mode).unwrap_or_else(|_| {
+                    if dark {
+                        UiTheme::neutral_dark()
+                    } else {
+                        UiTheme::neutral_light()
+                    }
+                })
+            }
+        }
     }
 }
 
@@ -412,6 +1317,10 @@ impl ThemeColors {
         let ctl = ui.control();
         let dark = ui.mode == UiThemeMode::Dark;
         let is_pie = preset.eq_ignore_ascii_case("pie");
+        let custom_spec = (!is_pie)
+            .then(|| pie_preset_spec(preset))
+            .flatten()
+            .map(|spec| if dark { &spec.dark } else { &spec.light });
         let tint_bg = |color: Rgba| -> Hsla {
             let color: Hsla = color.into();
             color.opacity(if dark { 0.16 } else { 0.10 })
@@ -447,6 +1356,8 @@ impl ThemeColors {
             } else {
                 hex(0xf6f7f9ff)
             }
+        } else if let Some(spec) = custom_spec {
+            rgb(spec.surface)
         } else if dark {
             c.card.into()
         } else {
@@ -458,6 +1369,8 @@ impl ThemeColors {
             } else {
                 hex(0xe7f3ffff)
             }
+        } else if let Some(spec) = custom_spec {
+            rgb(spec.user_bubble)
         } else {
             editor_background.blend(accent.opacity(if dark { 0.20 } else { 0.11 }))
         };
@@ -466,6 +1379,23 @@ impl ThemeColors {
                 MarkdownColors::pie_dark()
             } else {
                 MarkdownColors::pie_light()
+            }
+        } else if let Some(spec) = custom_spec {
+            MarkdownColors {
+                heading: rgb(spec.heading),
+                link: rgb(spec.link),
+                inline_code: rgb(spec.inline_code),
+                inline_code_bg: rgb(spec.inline_code_bg),
+                quote: rgb(spec.quote),
+                quote_border: rgb(spec.quote_border),
+                hr: rgb(spec.hr),
+                list_bullet: rgb(spec.list_bullet),
+                code_header_bg: if dark {
+                    hex(0xffffffff).opacity(0.04)
+                } else {
+                    hex(0x000000ff).opacity(0.032)
+                },
+                selection_bg: rgb(spec.selection_bg).opacity(if dark { 0.72 } else { 0.55 }),
             }
         } else {
             MarkdownColors::from_ui_theme(ui)
@@ -476,6 +1406,21 @@ impl ThemeColors {
             } else {
                 SyntaxColors::pie_light()
             }
+        } else if let Some(spec) = custom_spec {
+            SyntaxColors::from_palette(SyntaxColors::palette(
+                spec.comment,
+                spec.keyword,
+                spec.string,
+                spec.number,
+                spec.function,
+                spec.r#type,
+                spec.number,
+                spec.keyword,
+                None,
+                spec.attribute,
+                spec.r#type,
+                spec.attribute,
+            ))
         } else if dark {
             SyntaxColors::github_dark()
         } else {
@@ -722,6 +1667,10 @@ fn hex(value: u32) -> Hsla {
     rgba(value).into()
 }
 
+fn rgb(value: u32) -> Hsla {
+    hex((value << 8) | 0xff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,5 +1708,72 @@ mod tests {
         assert_eq!(dark.user_bubble(), hex(0x223953ff));
         assert_eq!(dark.colors.markdown, MarkdownColors::pie_dark());
         assert_eq!(dark.colors.syntax, SyntaxColors::pie_dark());
+    }
+
+    #[test]
+    fn all_eleven_pie_presets_build_light_and_dark_themes() {
+        let metas = preset_metas();
+        assert_eq!(metas.len(), 11);
+        let ids: Vec<&str> = metas.iter().map(|m| m.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "pie",
+                "pure-black",
+                "vesper",
+                "forge",
+                "rust",
+                "ink",
+                "geist",
+                "ayu",
+                "tokyo-night",
+                "catppuccin",
+                "emerald",
+            ]
+        );
+        for meta in metas {
+            assert_eq!(preset_id(meta.id), Some(meta.id));
+            assert_eq!(preset_id(meta.label), Some(meta.id));
+            assert_eq!(preset_label(meta.id), meta.label);
+            assert!(
+                !(meta.subtitle)().trim().is_empty(),
+                "{} subtitle should not be empty",
+                meta.id
+            );
+            let light_ui = build_ui_theme(meta.id, false);
+            assert_eq!(light_ui.mode, UiThemeMode::Light);
+            let light = Theme::from_ui_theme_for_preset(meta.id, meta.label.into(), &light_ui);
+            assert!(!light.is_dark());
+            assert_eq!(
+                light.user_bubble(),
+                hex((meta.light.user_bubble << 8) | 0xff),
+                "{} light user_bubble",
+                meta.id
+            );
+
+            let dark_ui = build_ui_theme(meta.id, true);
+            assert_eq!(dark_ui.mode, UiThemeMode::Dark);
+            let dark = Theme::from_ui_theme_for_preset(meta.id, meta.label.into(), &dark_ui);
+            assert!(dark.is_dark());
+            assert_eq!(
+                dark.user_bubble(),
+                hex((meta.dark.user_bubble << 8) | 0xff),
+                "{} dark user_bubble",
+                meta.id
+            );
+        }
+
+        let pure_black_meta = metas.iter().find(|m| m.id == "pure-black").unwrap();
+        assert_eq!(pure_black_meta.dark.background, 0x000000);
+        let pure_black_dark_ui = build_ui_theme("pure-black", true);
+        let pure_black_dark =
+            Theme::from_ui_theme_for_preset("pure-black", "Pure Black Dark".into(), &pure_black_dark_ui);
+        assert_eq!(pure_black_dark.colors.editor_background, hex(0x000000ff));
+
+        for legacy in ["neutral", "zinc", "slate", "stone"] {
+            assert_eq!(preset_id(legacy), Some(legacy));
+            assert_eq!(build_ui_theme(legacy, false).mode, UiThemeMode::Light);
+            assert_eq!(build_ui_theme(legacy, true).mode, UiThemeMode::Dark);
+        }
     }
 }

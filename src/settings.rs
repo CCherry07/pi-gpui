@@ -1406,6 +1406,11 @@ mod tests {
             ("Zinc", "zinc", ThemeMode::System),
             ("system:slate", "slate", ThemeMode::System),
             ("light:Stone", "stone", ThemeMode::Light),
+            ("dark:pure-black", "pure-black", ThemeMode::Dark),
+            ("Pure Black", "pure-black", ThemeMode::System),
+            ("light:tokyo-night", "tokyo-night", ThemeMode::Light),
+            ("dark:catppuccin", "catppuccin", ThemeMode::Dark),
+            ("ayu", "ayu", ThemeMode::System),
             ("system:missing", "pie", ThemeMode::System),
         ] {
             assert_eq!(

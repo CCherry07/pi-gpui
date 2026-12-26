@@ -1401,6 +1401,21 @@ session-info-cap-unavailable = Unavailable
 session-info-commands-empty = No slash commands or skills reported by pi yet.
 session-info-open-full = Session Info →
 
+## Theme Presets
+
+settings-preset-pie-sub = Crisp white & graphite
+settings-preset-pure-black-sub = High-contrast OLED black
+settings-preset-vesper-sub = Obsidian & warm amber
+settings-preset-forge-sub = Atelier light · Forge copper
+settings-preset-rust-sub = Parchment light · Cast iron
+settings-preset-ink-sub = Paper light · Celadon ink
+settings-preset-geist-sub = Monochrome & ice blue
+settings-preset-ayu-sub = Deep navy & amber
+settings-preset-tokyo-night-sub = Cobalt, lavender & cyan
+settings-preset-catppuccin-sub = Latte & Mocha pastel
+settings-preset-emerald-sub = Forest jade & slate
+
+
 
 
 
