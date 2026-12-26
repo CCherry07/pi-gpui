@@ -218,9 +218,22 @@ pub struct PluginRegistry {
     settings: Vec<PluginSetting>,
     /// The settings each running plugin last got, to send only changes.
     sent_settings: HashMap<SharedString, Value>,
+    key_context: &'static str,
     frames: Entity<ViewFrames>,
     loaded: Shared<oneshot::Receiver<()>>,
     _load_task: Task<()>,
+}
+
+/// Read-only metadata summary of one loaded App Plugin for Settings display.
+#[derive(Clone, Debug)]
+pub struct PluginSummary {
+    pub id: SharedString,
+    pub name: SharedString,
+    pub dir: PathBuf,
+    pub running: bool,
+    pub starting: bool,
+    pub command_count: usize,
+    pub setting_count: usize,
 }
 
 impl EventEmitter<PluginEvent> for PluginRegistry {}
@@ -256,10 +269,75 @@ impl PluginRegistry {
             session_subscriptions: Vec::new(),
             settings: Vec::new(),
             sent_settings: HashMap::new(),
+            key_context,
             frames: cx.new(|_| ViewFrames::default()),
             loaded: loaded.shared(),
             _load_task: load_task,
         }
+    }
+
+    /// The user-editable App Plugins folder (`<app_data_dir>/plugins`).
+    pub fn user_plugins_directory() -> Option<PathBuf> {
+        sessions::app_data_directory().map(|data| data.join("plugins"))
+    }
+
+    /// Read-only summaries of all loaded App Plugins in load order.
+    pub fn loaded_plugins(&self) -> Vec<PluginSummary> {
+        self.plugins
+            .iter()
+            .map(|plugin| {
+                let command_count = self
+                    .commands
+                    .iter()
+                    .filter(|cmd| cmd.plugin_id == plugin.id)
+                    .count();
+                let setting_count = self
+                    .settings
+                    .iter()
+                    .filter(|setting| setting.plugin_id == plugin.id)
+                    .count();
+                PluginSummary {
+                    id: plugin.id.clone(),
+                    name: plugin.name.clone(),
+                    dir: plugin.dir.clone(),
+                    running: matches!(plugin.state, PluginState::Running(_)),
+                    starting: matches!(plugin.state, PluginState::Starting),
+                    command_count,
+                    setting_count,
+                }
+            })
+            .collect()
+    }
+
+    /// Stops loaded plugins and re-discovers manifests from disk.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.plugins.clear();
+        self.commands.clear();
+        self.active_commands.clear();
+        self.statuses.clear();
+        self.tool_views.clear();
+        self.tool_events.clear();
+        self.session_link_rules.clear();
+        self.prompts.clear();
+        self.pi_extensions.clear();
+        self.session_subscriptions.clear();
+        self.settings.clear();
+        self.sent_settings.clear();
+        self.frames.update(cx, |frames, cx| {
+            frames.live.clear();
+            cx.notify();
+        });
+        let key_context = self.key_context;
+        let discovery = cx.background_spawn(async { discover_plugins() });
+        let (loaded_sender, loaded) = oneshot::channel::<()>();
+        self.loaded = loaded.shared();
+        self._load_task = cx.spawn(async move |this, cx| {
+            let found = discovery.await;
+            this.update(cx, |this, cx| this.register(found, key_context, cx))
+                .ok();
+            loaded_sender.send(()).ok();
+        });
+        cx.notify();
     }
 
     /// Resolves once the manifests are read. pi must not start before that:

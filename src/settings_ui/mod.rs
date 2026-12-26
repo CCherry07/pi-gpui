@@ -78,6 +78,9 @@ pub struct SettingsWindow {
     pub local_setup_fields: HashMap<String, (Entity<TextInput>, Entity<TextInput>)>,
     pub new_remote_host: Entity<TextInput>,
     pub remote_setup_fields: HashMap<String, RemoteSetupInputs>,
+    pub providers_controller: Entity<tabs::providers::ProviderAuthController>,
+    pub plugin_track: tabs::plugins::PluginTrack,
+    pub plugin_fields: HashMap<String, Entity<TextInput>>,
     pub show_update_log: bool,
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
@@ -143,13 +146,33 @@ impl SettingsWindow {
                 .filter(|path| !crate::remote_path::is_remote(path))
                 .and_then(|path| settings.setup_key(path))
         };
+        let initial_provider_setup = {
+            let reg = runtime.read(cx);
+            if let Some(pending) = reg.pending_login_setup.clone() {
+                pending
+            } else {
+                let active_ws = reg.active_workspace.clone();
+                active_ws
+                    .as_deref()
+                    .and_then(|path| Settings::get(cx).setup_key(path))
+            }
+        };
+        let providers_controller = cx.new({
+            let runtime = runtime.clone();
+            move |cx| {
+                tabs::providers::ProviderAuthController::new(initial_provider_setup, runtime, cx)
+            }
+        });
 
         let mut subscriptions = vec![
             // X11-safe: always pass `window.appearance()` inside observe_window_appearance.
             cx.observe_window_appearance(window, |_, window, cx| {
                 crate::settings::apply_theme_for(window.appearance(), cx);
             }),
-            cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<Settings>(|this, cx| {
+                this.sync_plugin_fields_from_settings(cx);
+                cx.notify();
+            }),
             cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
             cx.observe_global::<crate::ui::Theme>(|_, cx| cx.notify()),
             cx.observe(&runtime, |_, _, cx| cx.notify()),
@@ -186,6 +209,9 @@ impl SettingsWindow {
             local_setup_fields: HashMap::new(),
             new_remote_host,
             remote_setup_fields: HashMap::new(),
+            providers_controller,
+            plugin_track: tabs::plugins::PluginTrack::AppPlugins,
+            plugin_fields: HashMap::new(),
             show_update_log: false,
             show_rpc_log: false,
             installed_editors: Vec::new(),
@@ -231,6 +257,117 @@ impl SettingsWindow {
         let value = self.custom_editor_input.read(cx).text().trim().to_string();
         let next = if value.is_empty() { "auto" } else { &value };
         crate::settings::set(cx, "external_editor", serde_json::json!(next));
+    }
+
+    pub fn ensure_plugin_fields(&mut self, cx: &mut Context<Self>) {
+        let Some(plugins) = self
+            .runtime
+            .read(cx)
+            .plugins
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        else {
+            return;
+        };
+        let settings = Settings::get(cx).clone();
+        let missing: Vec<crate::plugins::PluginSetting> = plugins
+            .read(cx)
+            .settings_sections()
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .filter(|setting| {
+                matches!(
+                    setting.kind,
+                    crate::plugins::SettingKind::Text { .. }
+                        | crate::plugins::SettingKind::Number { .. }
+                ) && !self.plugin_fields.contains_key(&setting.full_key())
+            })
+            .collect();
+        for setting in missing {
+            let value = setting.text(&setting.value(&settings));
+            let placeholder = match &setting.kind {
+                crate::plugins::SettingKind::Text { placeholder, .. } => placeholder.clone(),
+                _ => SharedString::default(),
+            };
+            let secret = matches!(
+                setting.kind,
+                crate::plugins::SettingKind::Text { secret: true, .. }
+            );
+            let input = cx.new(|cx| {
+                let mut input = TextInput::single_line(placeholder, cx);
+                input.set_text(value, cx);
+                if secret {
+                    input.set_masked(true, cx);
+                }
+                input
+            });
+            self.plugin_fields.insert(setting.full_key(), input);
+        }
+    }
+
+    pub fn sync_plugin_fields_from_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(plugins) = self
+            .runtime
+            .read(cx)
+            .plugins
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        else {
+            return;
+        };
+        let settings = Settings::get(cx).clone();
+        for (key, input) in &self.plugin_fields {
+            let Some(setting) = plugins.read(cx).setting(key).cloned() else {
+                continue;
+            };
+            let value = setting.text(&setting.value(&settings));
+            input.update(cx, |field, cx| {
+                if field.text() != value {
+                    field.set_text(value, cx);
+                }
+            });
+        }
+    }
+
+    pub fn commit_plugin_field(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(input) = self.plugin_fields.get(key).cloned() else {
+            return;
+        };
+        let Some(plugins) = self
+            .runtime
+            .read(cx)
+            .plugins
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        else {
+            return;
+        };
+        let Some(setting) = plugins.read(cx).setting(key).cloned() else {
+            return;
+        };
+        let current = setting.value(Settings::get(cx));
+        let text = input.read(cx).text().to_string();
+        match tabs::plugins::evaluate_plugin_field_commit(&setting, &current, &text) {
+            tabs::plugins::PluginFieldCommit::Save(value) => {
+                crate::settings::set(cx, key, value);
+            }
+            tabs::plugins::PluginFieldCommit::Unchanged => {}
+            tabs::plugins::PluginFieldCommit::Revert {
+                revert_to,
+                bad_text,
+            } => {
+                input.update(cx, |field, cx| field.set_text(revert_to, cx));
+                self.notice = Some((
+                    t!(
+                        "settings-does-not-fit",
+                        text = bad_text,
+                        setting = setting.title
+                    ),
+                    Color::Warning,
+                ));
+                cx.notify();
+            }
+        }
     }
 
     pub fn ensure_agent_defaults_loaded(&mut self, cx: &mut Context<Self>) {
@@ -583,7 +720,7 @@ impl SettingsWindow {
         let settings = Settings::get(cx);
         let local_setups = settings.pi_setups.clone();
         let show_setup_switcher = Self::tab_uses_local_pi_config(self.active_tab)
-            || matches!(self.active_tab, SettingsTab::PiSetups | SettingsTab::Providers);
+            || matches!(self.active_tab, SettingsTab::PiSetups);
 
         let setup_chips = show_setup_switcher.then(|| {
             let mut options: Vec<(SetupKey, String)> =

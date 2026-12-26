@@ -4,6 +4,8 @@ pub mod appearance;
 pub mod composer;
 pub mod general;
 pub mod pi_setups;
+pub mod plugins;
+pub mod providers;
 pub mod remote_setups_section;
 pub mod shortcuts;
 
@@ -26,7 +28,9 @@ pub fn render_tab(
         SettingsTab::Appearance => appearance::render(this, tier, window, cx),
         SettingsTab::Composer => composer::render(this, window, cx),
         SettingsTab::Shortcuts => shortcuts::render(this, window, cx),
+        SettingsTab::Plugins => plugins::render(this, window, cx),
         SettingsTab::PiSetups => pi_setups::render(this, window, cx),
+        SettingsTab::Providers => providers::render(this, window, cx),
         SettingsTab::Features => settings_placeholder_page(
             tab,
             "P1",

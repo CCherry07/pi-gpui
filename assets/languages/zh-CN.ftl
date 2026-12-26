@@ -1542,3 +1542,33 @@ settings-remote-invalid-host = 请输入有效的 SSH 主机地址（如 me@exam
 
 
 
+
+## 供应商与插件页
+
+settings-providers-setup-about = 在本地环境与 SSH 远程环境之间切换，管理对应环境的 pi auth 凭据。
+settings-providers-reveal-auth = 显示 auth.json
+settings-providers-refresh = 刷新
+settings-providers-cli-note = 所有凭据操作均通过 pi auth CLI 执行，客户端绝不直接读写 auth.json。
+settings-providers-invalid-title = 需要修复的凭据
+settings-providers-invalid-hint = pi auth check 报告凭据无效，可通过 CLI 登出后重新登录或手动检查 auth.json。
+settings-providers-repair = 修复（登出并重登）
+settings-providers-custom-title = 自定义供应商与 models.json
+settings-providers-custom-about = 面向 models.json 的自定义模型端点、Base URL 与请求头编辑器计划在 P1 阶段提供。
+settings-providers-reveal-models = 显示 models.json
+
+settings-plugins-track-app = 应用插件
+settings-plugins-track-native = Pi 原生扩展
+settings-plugins-track-js = Pi JS 扩展包
+settings-plugins-app-about = 基于 stdio 协议的本地应用插件，可扩展命令、工具视图与插件设置项。
+settings-plugins-folder-title = 插件目录
+settings-plugins-folder-about = 将包含 plugin.json 的插件目录放入 { $folder }。
+settings-plugins-open-folder = 打开插件目录
+settings-plugins-reload = 重新加载插件
+settings-plugins-reloaded = 已重新扫描插件清单。
+settings-plugins-empty = 尚未安装任何应用插件。
+settings-plugins-running = 运行中
+settings-plugins-on-demand = 按需启动
+settings-plugins-counts = { $commands } 个命令 · { $settings } 项设置
+settings-plugins-native-p1-summary = Pi 原生扩展管理（清单发现、启停、加载诊断）计划在 P1 阶段提供；当前可先在“Pi 与多环境”中执行扩展更新。
+settings-plugins-jump-setups = 前往 Pi 与多环境
+settings-plugins-js-p1-summary = Pi JS / npm 扩展包管理（settings.json packages 与 pi install/remove/update）计划在 P1 阶段提供。

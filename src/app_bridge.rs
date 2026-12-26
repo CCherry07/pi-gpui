@@ -256,6 +256,7 @@ pub struct RuntimeRegistry {
     pub workspaces: Vec<PathBuf>,
     pub setups: Vec<SetupRuntimeSnapshot>,
     pub plugins: Option<WeakEntity<PluginRegistry>>,
+    pub pending_login_setup: Option<SetupKey>,
     pub pending_login_provider: Option<String>,
     pub last_update_log: Option<(SetupKey, String, bool)>,
 }

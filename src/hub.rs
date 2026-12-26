@@ -29,17 +29,15 @@ use crate::pi::{self, Installation};
 use crate::pi_updates::{self, CheckReason};
 use crate::platform;
 use crate::plugins::{
-    CommandContext, PluginEvent, PluginRegistry, PluginReply, PluginRequest, PluginSetting,
-    RunPluginCommand, SettingKind,
+    CommandContext, PluginEvent, PluginRegistry, PluginReply, PluginRequest, RunPluginCommand,
 };
 use crate::remote_path;
 use crate::sessions::{self, SessionSummary};
-use crate::settings::{self, AutoUpdate, BuiltinTheme, Settings, ThemeMode, ThinkingDisplayMode};
+use crate::settings::{self, Settings};
 use crate::setups::{self, PiSetup, SetupKey};
 use crate::text_input::TextInput;
 use crate::ui::AnimationTicker;
 use crate::ui::prelude::*;
-use crate::ui::theme as ui_theme;
 use crate::updater::{self, AutoUpdater, UpdateStatus};
 use crate::worktree::{self, WorktreeInfo};
 
@@ -100,9 +98,6 @@ pub struct SelectInspectorTab {
 
 const KEY_CONTEXT: &str = "Hub";
 const RENAME_CONTEXT: &str = "SessionRename";
-const SETTINGS_FIELD_CONTEXT: &str = "SettingsField";
-/// The "Wide" choice of the chat width setting, in pixels.
-const WIDE_CONTENT_WIDTH: f32 = 1200.;
 /// Minimum width reserved for the center conversation column.
 const MAIN_MIN_WIDTH: f32 = 320.;
 const SESSIONS_PER_WORKSPACE: usize = 20;
@@ -262,7 +257,6 @@ enum SessionsState {
 
 /// The view on screen in the center main area.
 enum ShownTab {
-    Settings,
     Search,
     Chat(Entity<ChatView>),
     None,
@@ -323,20 +317,6 @@ enum UpdatePopover {
     App,
     Pi(SetupKey),
     Extensions(SetupKey),
-}
-
-/// Text fields of the open Settings page (the other controls need no state).
-struct SettingsPage {
-    ui_font: Entity<TextInput>,
-    code_font: Entity<TextInput>,
-    /// Text and number fields of plugin settings, by settings.json key.
-    plugin_fields: std::collections::HashMap<String, Entity<TextInput>>,
-    /// The fields of each setup, by setup name and field.
-    setup_fields: HashMap<String, Entity<TextInput>>,
-    remote_fields: HashMap<String, Entity<TextInput>>,
-    /// The machine of the setup to add.
-    new_host: Entity<TextInput>,
-    scroll: ScrollHandle,
 }
 
 struct OpenChat {
@@ -456,17 +436,10 @@ pub struct HubView {
     /// ⌘ is held: the tabs show ⌘1…⌘9.
     command_held: bool,
     sidebar_scroll: ScrollHandle,
-    /// The Settings tab, once opened: it stays in the tab bar, with its
-    /// fields and scroll position, until it is closed.
-    settings_page: Option<SettingsPage>,
-    /// The Settings tab is the one on screen.
-    settings_active: bool,
     /// Sidebar footer compact theme quick-switcher popover.
     theme_popover_open: bool,
-    /// Model providers on the Settings page (logging pi in), once opened.
-    providers: Option<login::Providers>,
-    /// `/login` asked for the providers; `Some(None)` without a provider.
-    pending_login: Option<Option<String>>,
+    /// `/login` asked for the providers of a setup; `Some((setup, None))` without a provider.
+    pending_login: Option<(SetupKey, Option<String>)>,
     /// Empty-chat Context Strip asked to open the worktree manager popover.
     pending_worktree_popover: Option<PathBuf>,
     /// Session search (⌘⇧F); kept when closed, so it comes back as it was.
@@ -506,8 +479,6 @@ pub struct HubView {
     update_popover_closed_at: Option<std::time::Instant>,
     /// The setup `pi update` runs for right now, and what it does.
     pi_updating: Option<(SetupKey, String)>,
-    /// The setup whose providers Settings shows and logs in to.
-    providers_setup: SetupKey,
     /// `pi_setups` as the app last acted on it, to see what an edit changed.
     known_setups: Vec<PiSetup>,
     /// Hears about the connection to each machine of `remote_setups`.
@@ -549,32 +520,8 @@ impl HubView {
             settings::apply_theme_for(window.appearance(), cx)
         })
         .detach();
-        // The page shows the current values; refresh fields not being edited.
+        // React to setup changes and keep RuntimeRegistry synchronized.
         cx.observe_global::<Settings>(|this: &mut Self, cx| {
-            if let Some(page) = &this.settings_page {
-                let settings = Settings::get(cx).clone();
-                for (key, input) in &page.plugin_fields {
-                    let Some(setting) = this.plugins.read(cx).setting(key).cloned() else {
-                        continue;
-                    };
-                    let value = setting.text(&setting.value(&settings));
-                    input.update(cx, |input, cx| {
-                        if input.text() != value {
-                            input.set_text(value, cx);
-                        }
-                    });
-                }
-                for (input, value) in [
-                    (page.ui_font.clone(), settings.ui_font_family),
-                    (page.code_font.clone(), settings.buffer_font_family),
-                ] {
-                    input.update(cx, |input, cx| {
-                        if input.text() != value {
-                            input.set_text(value, cx);
-                        }
-                    });
-                }
-            }
             let changed = !Settings::get(cx).all_setups().eq(&this.known_setups);
             if changed {
                 this.watch_machines(cx);
@@ -620,11 +567,6 @@ impl HubView {
             .detach();
         // Another language: the fields that are open say so too.
         cx.observe_global::<crate::i18n::UserLanguages>(|this: &mut Self, cx| {
-            if let Some(providers) = &this.providers {
-                providers.filter.update(cx, |filter, cx| {
-                    filter.set_placeholder(t!("login-filter-placeholder"), cx)
-                });
-            }
             if let Some(search) = &this.search {
                 search.input.update(cx, |input, cx| {
                     input.set_placeholder(t!("search-placeholder"), cx)
@@ -637,9 +579,7 @@ impl HubView {
         let plugin_subscriptions = vec![
             cx.subscribe(&plugins, Self::on_plugin_event),
             // Plugin statuses live in the title bar.
-            cx.observe(&plugins, |this, _, cx| {
-                // Plugins load after the window opens; their fields may be new.
-                this.ensure_plugin_fields(cx);
+            cx.observe(&plugins, |_, _, cx| {
                 cx.notify();
             }),
             // The update chip lives in the title bar; manual checks report here.
@@ -716,10 +656,7 @@ impl HubView {
             renaming_sessions: HashSet::new(),
             command_held: false,
             sidebar_scroll: ScrollHandle::new(),
-            settings_page: None,
-            settings_active: false,
             theme_popover_open: false,
-            providers: None,
             pending_login: None,
             pending_worktree_popover: None,
             search: None,
@@ -748,7 +685,6 @@ impl HubView {
             update_popover: None,
             update_popover_closed_at: None,
             pi_updating: None,
-            providers_setup: None,
             known_setups: Settings::get(cx).all_setups().cloned().collect(),
             machine_watches: HashMap::new(),
             working_elsewhere: HashMap::new(),
@@ -992,15 +928,6 @@ impl HubView {
         self.restart_projects(projects, true, cx);
     }
 
-    /// The projects that run on the setup `key`.
-    fn projects_on(&self, key: &SetupKey, cx: &App) -> Vec<PathBuf> {
-        self.workspaces
-            .iter()
-            .filter(|entry| self.setup_key(&entry.path, cx) == *key)
-            .map(|entry| entry.path.clone())
-            .collect()
-    }
-
     /// Restarts the open sessions of `projects` once their pi is checked.
     /// `announce` says how many restarted; callers with a message of their
     /// own pass false, so it is not replaced.
@@ -1086,19 +1013,6 @@ impl HubView {
         for key in &keys {
             if !self.setups.contains_key(key) || launch_in(&old, key) != launch_in(&new, key) {
                 self.check_setup(key.clone(), cx);
-            }
-        }
-        // The providers are those of one agent directory: list them again
-        // when it changed, but leave a login in progress alone otherwise.
-        let providers_changed = !keys.contains(&self.providers_setup)
-            || launch_in(&old, &self.providers_setup) != launch_in(&new, &self.providers_setup);
-        if !keys.contains(&self.providers_setup) {
-            self.providers_setup = None;
-        }
-        if providers_changed {
-            self.providers = None;
-            if self.settings_page.is_some() {
-                self.ensure_providers(cx);
             }
         }
 
@@ -1324,10 +1238,6 @@ impl HubView {
                             );
                             this.set_installation(&key, InstallationState::Ready(installation), cx);
                             this.check_pi_updates(&key, CheckReason::PiChanged, cx);
-                            // Settings asked this pi for its providers too early.
-                            if this.providers_setup == key && this.providers.is_some() {
-                                this.refresh_providers(cx);
-                            }
                             // What was waiting for this pi to be known.
                             let waiting = this
                                 .pending_open
@@ -1781,7 +1691,6 @@ impl HubView {
                     // A session of a project on another setup may be in
                     // view; the steps are about this project's pi.
                     self.active_chat = None;
-                    self.settings_active = false;
                     self.search_open = false;
                 }
                 self.notice = Some((t!("hub-pi-not-ready-steps"), Color::Warning));
@@ -2305,16 +2214,9 @@ impl HubView {
         .detach();
     }
 
-    /// Whether the main area shows Settings.
-    fn showing_settings(&self) -> bool {
-        self.settings_active && self.settings_page.is_some()
-    }
-
     /// The view on screen in the center main area.
     fn shown_tab(&self) -> ShownTab {
-        if self.showing_settings() {
-            ShownTab::Settings
-        } else if self.search_open {
+        if self.search_open {
             ShownTab::Search
         } else if let Some(chat) = &self.active_chat {
             ShownTab::Chat(chat.clone())
@@ -2336,7 +2238,6 @@ impl HubView {
     fn activate(&mut self, view: Entity<ChatView>, cx: &mut Context<Self>) {
         let id = view.entity_id();
         self.unread_done.remove(&id);
-        self.settings_active = false;
         self.search_open = false;
         self.active_chat = Some(view);
         if !self.navigating_history {
@@ -2413,9 +2314,8 @@ impl HubView {
             ChatEvent::Login { provider } => {
                 // The accounts of the agent folder this chat's pi uses.
                 let key = self.setup_key(chat.read(cx).workspace(), cx);
-                self.show_providers_of(key, cx);
                 // Needs the window: done in the next render.
-                self.pending_login = Some(provider.clone());
+                self.pending_login = Some((key, provider.clone()));
                 cx.notify();
             }
             ChatEvent::OpenSession { workspace, file } => {
@@ -3637,7 +3537,6 @@ impl HubView {
     /// ⌘W outside the focused right Inspector: closes Settings/Search or the active chat.
     fn close_active_chat(&mut self, _: &CloseChat, window: &mut Window, cx: &mut Context<Self>) {
         match self.shown_tab() {
-            ShownTab::Settings => self.close_settings(cx),
             ShownTab::Search => self.close_session_search(cx),
             _ => {
                 if let Some(view) = self.active_chat.clone() {
@@ -4235,747 +4134,6 @@ impl HubView {
         self.sync_runtime_registry(cx);
         crate::app_bridge::AppBridge::open_settings(Some(tab), None, cx);
         cx.notify();
-    }
-
-    /// A text field for every text or number plugin setting on the page.
-    fn ensure_plugin_fields(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings_page else {
-            return;
-        };
-        let settings = Settings::get(cx).clone();
-        let missing: Vec<PluginSetting> = self
-            .plugins
-            .read(cx)
-            .settings_sections()
-            .into_iter()
-            .flat_map(|(_, settings)| settings)
-            .filter(|setting| {
-                matches!(
-                    setting.kind,
-                    SettingKind::Text { .. } | SettingKind::Number { .. }
-                ) && !page.plugin_fields.contains_key(&setting.full_key())
-            })
-            .collect();
-        let mut fields = Vec::new();
-        for setting in missing {
-            let value = setting.text(&setting.value(&settings));
-            let input = cx.new(|cx| {
-                let placeholder = match &setting.kind {
-                    SettingKind::Text { placeholder, .. } => placeholder.clone(),
-                    _ => SharedString::default(),
-                };
-                let mut input = TextInput::single_line(placeholder, cx);
-                input.set_text(value, cx);
-                if matches!(setting.kind, SettingKind::Text { secret: true, .. }) {
-                    input.set_masked(true, cx);
-                }
-                input
-            });
-            fields.push((setting.full_key(), input));
-        }
-        if let Some(page) = &mut self.settings_page {
-            page.plugin_fields.extend(fields);
-        }
-    }
-
-    /// Saves a plugin text or number field when it is confirmed or loses
-    /// focus; a value that does not fit goes back to the saved one.
-    fn commit_plugin_field(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(input) = self
-            .settings_page
-            .as_ref()
-            .and_then(|page| page.plugin_fields.get(key))
-            .cloned()
-        else {
-            return;
-        };
-        let Some(setting) = self.plugins.read(cx).setting(key).cloned() else {
-            return;
-        };
-        let current = setting.value(Settings::get(cx));
-        let text = input.read(cx).text().to_string();
-        match setting.parse_text(&text) {
-            Some(value) if value != current => settings::set(cx, key, value),
-            Some(_) => {}
-            None => {
-                let saved = setting.text(&current);
-                input.update(cx, |input, cx| input.set_text(saved, cx));
-                self.notice = Some((
-                    t!(
-                        "settings-does-not-fit",
-                        text = text,
-                        setting = setting.title
-                    ),
-                    Color::Warning,
-                ));
-                cx.notify();
-            }
-        }
-    }
-
-    /// Closes the Settings page; the session behind it is on screen again.
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if self.settings_page.take().is_some() {
-            let was_on_screen = std::mem::take(&mut self.settings_active);
-            if was_on_screen && !self.search_open {
-                self.focus_active_chat = true;
-            }
-            cx.notify();
-        }
-    }
-
-    /// Saves a font field when it is confirmed or loses focus.
-    fn commit_font_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings_page else {
-            return;
-        };
-        let input = if key == "ui_font_family" {
-            &page.ui_font
-        } else {
-            &page.code_font
-        };
-        let text = input.read(cx).text().trim().to_string();
-        let current = match key {
-            "ui_font_family" => Settings::get(cx).ui_font_family.to_string(),
-            _ => Settings::get(cx).buffer_font_family.to_string(),
-        };
-        if !text.is_empty() && text != current {
-            settings::set(cx, key, json!(text));
-        }
-    }
-
-    /// Zed-style settings: each row explains a setting and changes it in
-    /// place; the JSON file stays the source of truth and is one click away.
-    fn render_settings_page(&self, page: &SettingsPage, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let current = Settings::get(cx).clone();
-        let file = cx.global::<settings::SettingsFile>();
-        let path = file.path.clone();
-        let error = file.error.clone();
-
-        let row = |title: SharedString, description: SharedString, control: AnyElement| {
-            h_flex()
-                .gap(px(24.))
-                .py(px(12.))
-                .border_b_1()
-                .border_color(colors.border_variant)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        // A wide control (many themes) must not squeeze the
-                        // text into a column of single letters.
-                        .min_w(px(160.))
-                        .gap(px(2.))
-                        .child(Label::new(title))
-                        .child(
-                            Label::new(description)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                )
-                .child(div().min_w(px(0.)).child(control))
-                .into_any_element()
-        };
-        // Each section is a Nova card under its title.
-        let section = |title: SharedString, rows: Vec<AnyElement>, cx: &App| {
-            v_flex()
-                .pt(px(28.))
-                .gap(px(8.))
-                .child(Label::new(title).weight(FontWeight::SEMIBOLD))
-                .child(
-                    gpuicn::theme::primitives::surface::card(
-                        div().overflow_hidden(),
-                        cx.ui_theme(),
-                    )
-                    // The line under the last row falls on the frame.
-                    .child(v_flex().px(px(16.)).mb(px(-1.)).children(rows)),
-                )
-                .into_any_element()
-        };
-
-        // Segmented setting control backed by `gpuicn::toggle_group::ToggleGroup`
-        // for compact choices (<= 5 options), falling back to a wrapping chip bar
-        // for long lists like Languages.
-        let segmented = |group_id: &'static str,
-                         key: &'static str,
-                         options: Vec<(Value, String, bool)>,
-                         cx: &mut Context<Self>| {
-            if options.len() <= 5 {
-                use gpuicn::toggle_group::{ToggleGroup, ToggleGroupItem};
-                let selected_idx = options
-                    .iter()
-                    .position(|(_, _, selected)| *selected)
-                    .map(|idx| idx.to_string());
-                let values: Vec<Value> = options.iter().map(|(v, _, _)| v.clone()).collect();
-                let mut group = ToggleGroup::new(group_id).segmented(true);
-                if let Some(sel) = selected_idx {
-                    group = group.value([sel]);
-                }
-                for (idx, (_, label, _)) in options.into_iter().enumerate() {
-                    let item_id = ElementId::Name(format!("{group_id}-{idx}").into());
-                    group = group.item(
-                        ToggleGroupItem::new(item_id, idx.to_string())
-                            .aria_label(label.clone())
-                            .child(label),
-                    );
-                }
-                group
-                    .on_change(move |picked, _, cx| {
-                        if let Some(first) = picked.first()
-                            && let Ok(idx) = first.parse::<usize>()
-                            && let Some(val) = values.get(idx)
-                        {
-                            settings::set(cx, key, val.clone());
-                        }
-                    })
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .flex_wrap()
-                    .max_w(px(320.))
-                    .p(px(2.))
-                    .gap(px(2.))
-                    .rounded(cx.ui_theme().radius.md)
-                    .border_1()
-                    .border_color(colors.border_variant)
-                    .bg(colors.element_background)
-                    .children(options.into_iter().map(|(value, label, selected)| {
-                        div()
-                            .id(ElementId::Name(format!("{group_id}-{label}").into()))
-                            .h(ui_px(24., cx))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.))
-                            .border_1()
-                            .cursor_pointer()
-                            .when(selected, |this| {
-                                this.bg(colors.elevated_surface_background)
-                                    .border_color(colors.border)
-                            })
-                            .when(!selected, |this| {
-                                this.border_color(gpui::transparent_black())
-                                    .hover(|style| style.bg(colors.ghost_element_hover))
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                settings::set(cx, key, value.clone());
-                            }))
-                            .child(Label::new(label).size(LabelSize::Small).color(if selected {
-                                Color::Default
-                            } else {
-                                Color::Muted
-                            }))
-                    }))
-                    .into_any_element()
-            }
-        };
-        let builtin = BuiltinTheme::from_setting(&current.theme);
-        let palette_control = segmented(
-            "settings-theme-palette",
-            "theme",
-            ui_theme::presets()
-                .map(|(preset, name)| {
-                    let choice = BuiltinTheme { preset, ..builtin };
-                    let selected = builtin == choice;
-                    (json!(choice.setting()), name.to_string(), selected)
-                })
-                .collect(),
-            cx,
-        );
-        let mode_control = segmented(
-            "settings-theme-mode",
-            "theme",
-            ThemeMode::OPTIONS
-                .into_iter()
-                .map(|mode| {
-                    let choice = BuiltinTheme { mode, ..builtin };
-                    let selected = builtin == choice;
-                    (json!(choice.setting()), mode.label(), selected)
-                })
-                .collect(),
-            cx,
-        );
-        // A width typed into the file that is none of these selects nothing.
-        let width_control = segmented(
-            "settings-content-width",
-            "content_max_width",
-            vec![
-                (
-                    json!(settings::DEFAULT_CONTENT_WIDTH),
-                    t!("settings-width-standard"),
-                    current.content_max_width == Some(settings::DEFAULT_CONTENT_WIDTH),
-                ),
-                (
-                    json!(WIDE_CONTENT_WIDTH),
-                    t!("settings-width-wide"),
-                    current.content_max_width == Some(WIDE_CONTENT_WIDTH),
-                ),
-                (
-                    json!(settings::CONTENT_WIDTH_FULL),
-                    t!("settings-width-full"),
-                    current.content_max_width.is_none(),
-                ),
-            ],
-            cx,
-        );
-
-        let scrollbar_control = segmented(
-            "settings-scrollbar",
-            "scrollbar",
-            settings::ScrollbarShow::OPTIONS
-                .into_iter()
-                .map(|option| {
-                    (
-                        json!(option.setting()),
-                        option.label(),
-                        current.scrollbar == option,
-                    )
-                })
-                .collect(),
-            cx,
-        );
-        let thinking_display_control = segmented(
-            "settings-thinking-display",
-            "thinking_display",
-            ThinkingDisplayMode::OPTIONS
-                .into_iter()
-                .map(|option| {
-                    (
-                        json!(option.setting()),
-                        option.label(),
-                        current.thinking_display == option,
-                    )
-                })
-                .collect(),
-            cx,
-        );
-
-        let auto_update_control = segmented(
-            "settings-auto-update",
-            "auto_update",
-            AutoUpdate::OPTIONS
-                .into_iter()
-                .map(|option| {
-                    (
-                        json!(option.setting()),
-                        option.label(),
-                        current.auto_update == option,
-                    )
-                })
-                .collect(),
-            cx,
-        );
-
-        // The language of the interface: what the system has, or one of the
-        // catalogs.
-        let languages = cx.global::<crate::i18n::UserLanguages>();
-        let language_setting = current.language.clone();
-        let follows_system = language_setting.eq_ignore_ascii_case(crate::i18n::SYSTEM);
-        let language_options: Vec<(Value, String, bool)> = std::iter::once((
-            json!(crate::i18n::SYSTEM),
-            t!("settings-language-system"),
-            follows_system,
-        ))
-        .chain(languages.available.iter().map(|language| {
-            (
-                json!(language.code),
-                language.name.clone(),
-                !follows_system && language.code.eq_ignore_ascii_case(&language_setting),
-            )
-        }))
-        .collect();
-        let language_problems = languages.problems.clone();
-        let languages_directory = languages.directory.clone().unwrap_or_default();
-        let languages_label = sessions::display_path(&languages_directory);
-        let language_control = segmented("settings-language", "language", language_options, cx);
-        let own_languages_control = h_flex()
-            .gap(px(6.))
-            .child(
-                Button::new("new-language", t!("settings-new-language"))
-                    .icon(IconName::Plus)
-                    .on_click(cx.listener({
-                        let directory = languages_directory.clone();
-                        move |this, _, _, cx| match crate::i18n::create_language_file(&directory) {
-                            Ok((path, code)) => {
-                                settings::set(cx, "language", json!(code));
-                                platform::open_in_configured_editor(
-                                    &path,
-                                    &Settings::get(cx).external_editor,
-                                );
-                            }
-                            Err(error) => {
-                                this.notice = Some((
-                                    t!("settings-could-not-create-a-language", error = error),
-                                    Color::Warning,
-                                ));
-                                cx.notify();
-                            }
-                        }
-                    })),
-            )
-            .child(
-                IconButton::new("open-languages-folder", IconName::FolderOpen)
-                    .tooltip(Tooltip::text(t!("settings-open-the-languages-folder")))
-                    .on_click(move |_, _, _| {
-                        std::fs::create_dir_all(&languages_directory).ok();
-                        platform::reveal_in_file_manager(&languages_directory);
-                    }),
-            )
-            .into_any_element();
-        let language_banner = (!language_problems.is_empty()).then(|| {
-            div().mt(px(8.)).child(
-                gpuicn::alert::Alert::new("settings-language-alert")
-                    .variant(gpuicn::alert::AlertVariant::Warning)
-                    .description(language_problems.join("\n")),
-            )
-        });
-
-        // A value between a smaller and a larger button. Each button saves
-        // the value it was given under `key`.
-        let stepper = |key: &'static str,
-                       label: String,
-                       smaller: Value,
-                       larger: Value,
-                       cx: &App| {
-            let save = |value: Value| {
-                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                    settings::set(cx, key, value.clone());
-                }
-            };
-            h_flex()
-                .gap(px(4.))
-                .child(
-                    IconButton::new(
-                        ElementId::Name(format!("{key}-down").into()),
-                        IconName::Dash,
-                    )
-                    .tooltip(Tooltip::text(t!("settings-smaller")))
-                    .on_click(save(smaller)),
-                )
-                .child(
-                    div()
-                        .w(ui_px(44., cx))
-                        .flex()
-                        .justify_center()
-                        .child(Label::new(label)),
-                )
-                .child(
-                    IconButton::new(ElementId::Name(format!("{key}-up").into()), IconName::Plus)
-                        .tooltip(Tooltip::text(t!("settings-larger")))
-                        .on_click(save(larger)),
-                )
-                .into_any_element()
-        };
-        // A text size, in whole pixels.
-        let size_stepper = |key: &'static str, size: f32, cx: &App| {
-            let step = |delta: f32| {
-                let next = (size + delta).clamp(settings::MIN_FONT_SIZE, settings::MAX_FONT_SIZE);
-                json!(next as u64)
-            };
-            stepper(key, format!("{} px", size as u64), step(-1.), step(1.), cx)
-        };
-        // The interface scale, in tenths.
-        let scale_stepper = |scale: f32, cx: &App| {
-            stepper(
-                "ui_font_scale",
-                settings::ui_scale_label(scale),
-                json!(settings::step_ui_scale(scale, false)),
-                json!(settings::step_ui_scale(scale, true)),
-                cx,
-            )
-        };
-
-        let field = |key: &'static str, input: &Entity<TextInput>, cx: &mut Context<Self>| {
-            div()
-                .w(px(220.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.editor_background)
-                .key_context(SETTINGS_FIELD_CONTEXT)
-                .on_action(cx.listener(move |this, _: &crate::chat::Submit, _, cx| {
-                    this.commit_font_field(key, cx)
-                }))
-                .on_mouse_down_out(
-                    cx.listener(move |this, _, _, cx| this.commit_font_field(key, cx)),
-                )
-                .child(input.clone())
-                .into_any_element()
-        };
-
-        // Each plugin with settings gets its own group after the app's own.
-        let mut plugin_rows: Vec<AnyElement> = Vec::new();
-        for (name, settings) in self.plugins.read(cx).settings_sections() {
-            let mut rows = Vec::new();
-            for setting in settings {
-                let control = self.render_plugin_setting(page, &setting, &current, cx);
-                rows.push(row(
-                    setting.title.clone(),
-                    setting.description.clone().unwrap_or_default(),
-                    control,
-                ));
-            }
-            plugin_rows.push(section(name, rows, cx));
-        }
-
-        let path_label = sessions::display_path(&path);
-        let header = h_flex()
-            .gap(px(12.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(ui_px(20., cx))
-                            .line_height(ui_px(28., cx))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t!("settings-title")),
-                    )
-                    .child(
-                        Label::new(t!("settings-about", file = path_label))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                Button::new("settings-back", t!("titlebar-back-to-session"))
-                    .icon(IconName::ArrowLeft)
-                    .size(ButtonSize::Compact)
-                    .style(ButtonStyle::Subtle)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
-            )
-            .child(
-                Button::new("open-settings-file", t!("settings-open-settings-json"))
-                    .icon(IconName::File)
-                    .style(ButtonStyle::Filled)
-                    .on_click({
-                        let path = path.clone();
-                        move |_, _, cx| {
-                            platform::open_in_configured_editor(
-                                &path,
-                                &Settings::get(cx).external_editor,
-                            );
-                        }
-                    }),
-            );
-
-        let error_banner = error.map(|error| {
-            div().mt(px(16.)).child(
-                gpuicn::alert::Alert::new("settings-error-alert")
-                    .variant(gpuicn::alert::AlertVariant::Destructive)
-                    .description(t!("settings-file-unreadable", error = error)),
-            )
-        });
-
-        let mut sections: Vec<AnyElement> = Vec::new();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.render_providers_setup(cx));
-        rows.extend(self.render_providers(cx));
-        sections.push(section(t!("settings-model-providers").into(), rows, cx));
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(row(
-            t!("settings-language").into(),
-            t!("settings-language-about").into(),
-            language_control,
-        ));
-        rows.push(row(
-            t!("settings-your-languages").into(),
-            t!("settings-your-languages-about", folder = languages_label).into(),
-            own_languages_control,
-        ));
-        rows.extend(language_banner.map(IntoElement::into_any_element));
-        sections.push(section(t!("settings-language").into(), rows, cx));
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(row(
-            t!("settings-theme-palette").into(),
-            t!("settings-theme-palette-about").into(),
-            palette_control,
-        ));
-        rows.push(row(
-            t!("settings-theme-mode").into(),
-            t!("settings-theme-mode-about").into(),
-            mode_control,
-        ));
-        rows.push(row(
-            t!("settings-chat-width").into(),
-            match current.content_max_width {
-                Some(width) => t!("settings-chat-width-about", width = width),
-                None => t!("settings-chat-width-full-about"),
-            }
-            .into(),
-            width_control,
-        ));
-        rows.push(row(
-            t!("settings-scrollbar").into(),
-            t!("settings-scrollbar-about").into(),
-            scrollbar_control,
-        ));
-        rows.push(row(
-            t!("settings-thinking-display").into(),
-            t!("settings-thinking-display-about").into(),
-            thinking_display_control,
-        ));
-        sections.push(section(t!("settings-appearance").into(), rows, cx));
-        let rows = vec![
-            row(
-                t!("settings-interface-font").into(),
-                t!("settings-interface-font-about").into(),
-                field("ui_font_family", &page.ui_font, cx),
-            ),
-            row(
-                t!("settings-interface-size").into(),
-                t!("settings-interface-size-about").into(),
-                scale_stepper(current.ui_font_scale, cx),
-            ),
-            row(
-                t!("settings-message-size").into(),
-                t!("settings-message-size-about").into(),
-                size_stepper("agent_font_size", current.agent_font_size, cx),
-            ),
-            row(
-                t!("settings-code-font").into(),
-                t!("settings-code-font-about").into(),
-                field("buffer_font_family", &page.code_font, cx),
-            ),
-            row(
-                t!("settings-code-size").into(),
-                t!("settings-code-size-about").into(),
-                size_stepper("buffer_font_size", current.buffer_font_size, cx),
-            ),
-        ];
-        sections.push(section(t!("settings-fonts").into(), rows, cx));
-        let rows = vec![row(
-            t!("settings-auto-update").into(),
-            t!("settings-auto-update-about").into(),
-            auto_update_control,
-        )];
-        sections.push(section(t!("settings-updates").into(), rows, cx));
-
-        // The column itself scrolls: it has the page height, so its rows are
-        // laid out at full size and the scroll range covers all of them. A
-        // full-width parent that scrolls would measure the column ahead of
-        // layout and come out short of the last rows.
-        let scroll = page.scroll.clone();
-        div()
-            .relative()
-            .flex_1()
-            .min_h(px(0.))
-            .flex()
-            .justify_center()
-            // Scrolling over the empty sides moves the column too.
-            .on_scroll(move |event, window, _| {
-                if scroll.bounds().contains(&event.position) {
-                    return;
-                }
-                let delta = event.delta.pixel_delta(window.line_height()).y;
-                let mut offset = scroll.offset();
-                offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
-                scroll.set_offset(offset);
-                window.refresh();
-            })
-            .child(
-                v_flex()
-                    .id("settings-page")
-                    .track_scroll(&page.scroll)
-                    .overflow_y_scroll()
-                    .w_full()
-                    .max_w(px(760.))
-                    .px(px(32.))
-                    .py(px(28.))
-                    .child(header)
-                    .children(error_banner)
-                    .children(sections)
-                    .children(plugin_rows),
-            )
-            .child(Scrollbar::new("settings-scrollbar", page.scroll.clone()))
-            .into_any_element()
-    }
-
-    /// The control of one plugin setting: a switch, choices, or a field.
-    fn render_plugin_setting(
-        &self,
-        page: &SettingsPage,
-        setting: &PluginSetting,
-        current: &Settings,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let key = setting.full_key();
-        let value = setting.value(current);
-        match &setting.kind {
-            SettingKind::Boolean => {
-                let on = value.as_bool().unwrap_or(false);
-                gpuicn::switch::Switch::new(ElementId::Name(format!("plugin-setting:{key}").into()))
-                    .checked(on)
-                    .aria_label(setting.title.clone())
-                    .on_change(move |checked, _, cx| {
-                        settings::set(cx, &key, json!(*checked));
-                    })
-                    .into_any_element()
-            }
-            SettingKind::Select(options) => {
-                use gpuicn::toggle_group::{ToggleGroup, ToggleGroupItem};
-                let selected_idx = options
-                    .iter()
-                    .position(|(option, _)| *option == value)
-                    .map(|idx| idx.to_string());
-                let values: Vec<Value> = options.iter().map(|(v, _)| v.clone()).collect();
-                let mut group =
-                    ToggleGroup::new(ElementId::Name(format!("plugin-setting:{key}").into()))
-                        .segmented(true);
-                if let Some(sel) = selected_idx {
-                    group = group.value([sel]);
-                }
-                for (index, (_, label)) in options.iter().enumerate() {
-                    group = group.item(
-                        ToggleGroupItem::new(
-                            ElementId::Name(format!("plugin-setting:{key}:{index}").into()),
-                            index.to_string(),
-                        )
-                        .aria_label(label.clone())
-                        .child(label.clone()),
-                    );
-                }
-                group
-                    .on_change(move |picked, _, cx| {
-                        if let Some(first) = picked.first()
-                            && let Ok(idx) = first.parse::<usize>()
-                            && let Some(option) = values.get(idx)
-                        {
-                            settings::set(cx, &key, option.clone());
-                        }
-                    })
-                    .into_any_element()
-            }
-            SettingKind::Text { .. } | SettingKind::Number { .. } => {
-                let Some(input) = page.plugin_fields.get(&key) else {
-                    return div().into_any_element();
-                };
-                let width = if matches!(setting.kind, SettingKind::Number { .. }) {
-                    px(100.)
-                } else {
-                    px(220.)
-                };
-                let submit_key = key.clone();
-                div()
-                    .w(width)
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.editor_background)
-                    .key_context(SETTINGS_FIELD_CONTEXT)
-                    .on_action(cx.listener(move |this, _: &crate::chat::Submit, _, cx| {
-                        this.commit_plugin_field(&submit_key, cx)
-                    }))
-                    .on_mouse_down_out(
-                        cx.listener(move |this, _, _, cx| this.commit_plugin_field(&key, cx)),
-                    )
-                    .child(input.clone())
-                    .into_any_element()
-            }
-        }
     }
 
     /// Looks for updates of a setup's pi and packages in the background, one
@@ -5725,7 +4883,6 @@ impl HubView {
             ),
         };
         let page_title = match self.shown_tab() {
-            ShownTab::Settings => Some(t!("titlebar-settings")),
             ShownTab::Search => Some(t!("titlebar-search")),
             _ => None,
         };
@@ -6478,8 +5635,8 @@ impl Render for HubView {
         if viewport_width.is_finite() && viewport_width > 0. {
             self.last_viewport_width = viewport_width;
         }
-        if let Some(provider) = self.pending_login.take() {
-            self.show_providers(provider, window, cx);
+        if let Some((setup, provider)) = self.pending_login.take() {
+            self.show_providers(setup, provider, window, cx);
         }
         if let Some(repo) = self.pending_worktree_popover.take() {
             self.open_worktree_popover(repo, window, cx);
@@ -6490,7 +5647,7 @@ impl Render for HubView {
                     Some(chat) => window.focus(&chat.read(cx).composer_focus_handle(cx), cx),
                     None => window.focus(&self.focus_handle, cx),
                 },
-                ShownTab::Settings | ShownTab::Search | ShownTab::None => {
+                ShownTab::Search | ShownTab::None => {
                     window.focus(&self.focus_handle, cx)
                 }
             }
@@ -6545,10 +5702,6 @@ impl Render for HubView {
         // Cached: sidebar ticks and hub updates reuse the chat's last frame
         // unless the chat itself was notified.
         let main = match self.shown_tab() {
-            ShownTab::Settings => match self.settings_page.as_ref() {
-                Some(page) => self.render_settings_page(page, cx),
-                None => self.render_placeholder(cx).into_any_element(),
-            },
             ShownTab::Search => match self.render_search_page(cx) {
                 Some(search_page) => search_page,
                 None => self.render_placeholder(cx).into_any_element(),

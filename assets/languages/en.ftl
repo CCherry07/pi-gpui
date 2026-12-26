@@ -1682,3 +1682,33 @@ settings-remote-invalid-host = Enter a valid SSH host (for example me@example.co
 
 
 
+
+## Providers & Plugins Tabs
+
+settings-providers-setup-about = Switch between local and SSH setups to manage each setup's pi auth credentials.
+settings-providers-reveal-auth = Reveal auth.json
+settings-providers-refresh = Refresh
+settings-providers-cli-note = Credentials are managed strictly through pi auth CLI commands; auth.json is never modified directly.
+settings-providers-invalid-title = Credentials Needing Repair
+settings-providers-invalid-hint = Reported invalid by pi auth check. Run CLI logout + re-login or inspect auth.json.
+settings-providers-repair = Repair (Logout & Re-login)
+settings-providers-custom-title = Custom Providers & models.json
+settings-providers-custom-about = Structured custom provider endpoints, base URLs, and headers editor for models.json is planned for P1.
+settings-providers-reveal-models = Reveal models.json
+
+settings-plugins-track-app = App Plugins
+settings-plugins-track-native = Pi Native Plugins
+settings-plugins-track-js = Pi JS Packages
+settings-plugins-app-about = Local stdio plugins that extend Pi Code with commands, tool views, and settings.
+settings-plugins-folder-title = Plugins Directory
+settings-plugins-folder-about = Drop plugin folders containing plugin.json into { $folder }.
+settings-plugins-open-folder = Open Folder
+settings-plugins-reload = Reload Plugins
+settings-plugins-reloaded = Plugin manifests reloaded.
+settings-plugins-empty = No App Plugins installed yet.
+settings-plugins-running = Running
+settings-plugins-on-demand = On demand
+settings-plugins-counts = { $commands } commands · { $settings } settings
+settings-plugins-native-p1-summary = Managing Pi native extensions (discovery, enable/disable, load diagnostics) is planned for P1. You can run extension updates today from Pi & Setups.
+settings-plugins-jump-setups = Open Pi & Setups
+settings-plugins-js-p1-summary = Managing Pi JS/npm packages (packages in settings.json, pi install/remove/update) is planned for P1.
