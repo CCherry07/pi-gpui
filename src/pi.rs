@@ -6,10 +6,11 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 #[cfg(not(target_os = "windows"))]
-use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::RwLock;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -170,6 +171,108 @@ pub fn detect_flavor_from_help(help_stdout: &str) -> PiFlavor {
 }
 
 #[derive(Clone, Debug)]
+pub struct CancelHandle {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelHandle {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A running local `pi` subprocess that can be cancelled from another thread or
+/// bounded by a wall-clock timeout without pipe-buffer deadlocks.
+pub struct CancellableChild {
+    child: Child,
+    cancelled: Arc<AtomicBool>,
+    stdout_thread: thread::JoinHandle<Vec<u8>>,
+    stderr_thread: thread::JoinHandle<Vec<u8>>,
+}
+
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            // SAFETY: child was spawned into its own process group (`pgid == pid`).
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+impl CancellableChild {
+    pub fn cancel_handle(&self) -> CancelHandle {
+        CancelHandle {
+            cancelled: Arc::clone(&self.cancelled),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn wait_with_timeout(mut self, timeout: Duration) -> Result<place::Output, String> {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                kill_process_tree(&mut self.child);
+                return Err("command cancelled".to_string());
+            }
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        kill_process_tree(&mut self.child);
+                        return Err(format!(
+                            "command timed out after {:.1}s",
+                            timeout.as_secs_f64()
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => {
+                    kill_process_tree(&mut self.child);
+                    return Err(format!("wait for pi command: {error}"));
+                }
+            }
+        };
+        let stdout = self.stdout_thread.join().unwrap_or_default();
+        let stderr = self.stderr_thread.join().unwrap_or_default();
+        Ok(place::Output {
+            success: status.success(),
+            status: status.to_string(),
+            stdout,
+            stderr,
+        })
+    }
+}
+
+fn drain_pipe_capped<R: Read>(pipe: Option<R>, max_bytes: usize) -> Vec<u8> {
+    let Some(mut pipe) = pipe else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let take = (max_bytes - out.len()).min(n);
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
 pub struct Installation {
     pub executable: PathBuf,
     pub version: Version,
@@ -216,6 +319,64 @@ impl Installation {
             stdout: output.stdout,
             stderr: output.stderr,
         })
+    }
+
+    /// Spawns a local `pi` subprocess in optional `cwd` with piped stdout/stderr
+    /// drained on background threads and explicit cancellation support.
+    pub fn spawn_cancellable_in(
+        &self,
+        cwd: Option<&Path>,
+        arguments: &[&str],
+    ) -> Result<CancellableChild, String> {
+        if self.launch.host.is_some() {
+            return Err("local CLI runner is not supported on remote SSH setups".to_string());
+        }
+        let mut cmd = self.command();
+        crate::platform::hide_console(&mut cmd);
+        cmd.args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the spawned
+            // subtree into its own process group so timeout/cancel kills descendants too.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = libc::setpgid(0, 0);
+                    Ok(())
+                });
+            }
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|error| format!("spawn {}: {error}", self.executable.display()))?;
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stdout_thread = thread::spawn(move || drain_pipe_capped(stdout_pipe, 16 * 1024 * 1024));
+        let stderr_thread = thread::spawn(move || drain_pipe_capped(stderr_pipe, 4 * 1024 * 1024));
+        Ok(CancellableChild {
+            child,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stdout_thread,
+            stderr_thread,
+        })
+    }
+
+    /// Runs a local `pi` subprocess in optional `cwd` with hard `timeout` enforcement
+    /// and concurrent pipe draining so >64KB outputs never deadlock.
+    pub fn run_local_in(
+        &self,
+        cwd: Option<&Path>,
+        arguments: &[&str],
+        timeout: Duration,
+    ) -> Result<place::Output, String> {
+        self.spawn_cancellable_in(cwd, arguments)?
+            .wait_with_timeout(timeout)
     }
 
     /// The variables of the setup for a pi on another machine; its `PATH` is
@@ -1574,5 +1735,72 @@ Commands:\n\
         assert_eq!(detect_flavor_from_help(js_pi_help), PiFlavor::UpstreamJs);
 
         assert_eq!(detect_flavor_from_help("pi 1.5.0\n"), PiFlavor::Unknown);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_local_in_respects_cwd_drains_large_stdout_and_kills_on_timeout() {
+        let dir = TestDir::new("run-local-in");
+        let work_dir = dir.0.join("project-sub");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let script = dir.write_executable(
+            "bin/fake-pi",
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+               pwd) pwd -P ;;\n\
+               big) head -c 160000 /dev/zero | tr '\\0' 'A' ;;\n\
+               hang) sleep 10 ;;\n\
+             esac\n",
+        );
+        let installation = Installation {
+            executable: script,
+            version: Version::find_in("1.0.0").unwrap(),
+            flavor: PiFlavor::PiRs,
+            launch: Launch::default(),
+        };
+
+        // 1) Respects cwd
+        let out = installation
+            .run_local_in(Some(&work_dir), &["pwd"], Duration::from_secs(5))
+            .expect("pwd succeeds");
+        assert!(out.success);
+        let got_cwd = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        assert_eq!(
+            std::fs::canonicalize(&got_cwd).unwrap(),
+            std::fs::canonicalize(&work_dir).unwrap()
+        );
+
+        // 2) Drains >128KB stdout without pipe-buffer deadlock
+        let big = installation
+            .run_local_in(Some(&work_dir), &["big"], Duration::from_secs(5))
+            .expect("big output succeeds");
+        assert!(big.success);
+        assert_eq!(big.stdout.len(), 160_000);
+
+        // 3) Kills sleeping child promptly on timeout
+        let started = Instant::now();
+        let timed_out =
+            installation.run_local_in(Some(&work_dir), &["hang"], Duration::from_millis(120));
+        assert!(timed_out.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout took too long: {:?}",
+            started.elapsed()
+        );
+
+        // 4) CancellableChild::cancel aborts promptly
+        let started = Instant::now();
+        let child = installation
+            .spawn_cancellable_in(Some(&work_dir), &["hang"])
+            .expect("spawns hang");
+        let handle = child.cancel_handle();
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            handle.cancel();
+        });
+        let cancelled = child.wait_with_timeout(Duration::from_secs(5));
+        killer.join().unwrap();
+        assert!(cancelled.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

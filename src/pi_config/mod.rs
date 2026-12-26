@@ -9,6 +9,7 @@ pub mod defaults;
 pub mod features;
 pub mod git_env;
 pub mod lock;
+pub mod mcp;
 pub mod modes;
 pub mod permissions;
 
