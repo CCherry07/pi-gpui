@@ -3778,6 +3778,22 @@ impl HubView {
                 this.theme_popover_open = !this.theme_popover_open;
                 cx.notify();
             }));
+        let settings_button = IconButton::new("sidebar-settings-button", IconName::Settings)
+            .size(ButtonSize::Compact)
+            .icon_size(IconSize::XSmall)
+            .tooltip(Tooltip::with_keys(
+                t!("menu-settings"),
+                crate::keys::label("⌘,"),
+            ))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.theme_popover_open = false;
+                this.open_settings(&OpenSettings, window, cx);
+            }));
+        let footer_actions = h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .child(theme_button)
+            .child(settings_button);
         match self.installation_of(&key) {
             InstallationState::Checking => footer.child(
                 h_flex()
@@ -3789,7 +3805,7 @@ impl HubView {
                             .min_w(px(0.))
                             .child(LoadingLabel::new(t!("setup-checking-pi")).size(LabelSize::Small)),
                     )
-                    .child(theme_button),
+                    .child(footer_actions),
             ),
             InstallationState::Ready(installation) => {
                 let untested = installation.is_untested();
@@ -3818,7 +3834,7 @@ impl HubView {
                                 .ml_auto()
                                 .gap(px(4.))
                                 .children(buttons)
-                                .child(theme_button),
+                                .child(footer_actions),
                         ),
                 )
             }
@@ -3858,7 +3874,7 @@ impl HubView {
                                     .truncate(),
                             ),
                         )
-                        .child(theme_button),
+                        .child(footer_actions),
                 )
             }
         }
