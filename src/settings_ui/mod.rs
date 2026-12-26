@@ -57,6 +57,13 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+pub struct RemoteSetupInputs {
+    pub name: Entity<TextInput>,
+    pub host: Entity<TextInput>,
+    pub agent_dir: Entity<TextInput>,
+    pub executable: Entity<TextInput>,
+}
+
 pub struct SettingsWindow {
     pub active_tab: SettingsTab,
     pub selected_setup: SetupKey,
@@ -69,6 +76,8 @@ pub struct SettingsWindow {
     pub new_setup_exec: Entity<TextInput>,
     pub new_setup_agent_dir: Entity<TextInput>,
     pub local_setup_fields: HashMap<String, (Entity<TextInput>, Entity<TextInput>)>,
+    pub new_remote_host: Entity<TextInput>,
+    pub remote_setup_fields: HashMap<String, RemoteSetupInputs>,
     pub show_update_log: bool,
     pub show_rpc_log: bool,
     pub installed_editors: Vec<crate::platform::ExternalEditorDescriptor>,
@@ -122,6 +131,7 @@ impl SettingsWindow {
             cx.new(|cx| TextInput::single_line(t!("settings-setup-exec-placeholder"), cx));
         let new_setup_agent_dir =
             cx.new(|cx| TextInput::single_line(t!("settings-setup-dir-placeholder"), cx));
+        let new_remote_host = cx.new(|cx| TextInput::single_line("me@example.com", cx));
         let runtime = AppBridge::runtime(cx);
 
         // Pick the active local project's setup if available, otherwise Default (`None`).
@@ -174,6 +184,8 @@ impl SettingsWindow {
             new_setup_exec,
             new_setup_agent_dir,
             local_setup_fields: HashMap::new(),
+            new_remote_host,
+            remote_setup_fields: HashMap::new(),
             show_update_log: false,
             show_rpc_log: false,
             installed_editors: Vec::new(),
@@ -343,6 +355,117 @@ impl SettingsWindow {
         self.new_setup_name.update(cx, |i, cx| i.clear(cx));
         self.new_setup_exec.update(cx, |i, cx| i.clear(cx));
         self.new_setup_agent_dir.update(cx, |i, cx| i.clear(cx));
+        self.notice = None;
+        cx.notify();
+    }
+
+    pub fn ensure_remote_setup_fields(
+        &mut self,
+        setups: &[crate::setups::PiSetup],
+        cx: &mut Context<Self>,
+    ) {
+        let names: Vec<String> = setups.iter().map(|s| s.name.to_string()).collect();
+        self.remote_setup_fields.retain(|k, _| names.contains(k));
+        for setup in setups {
+            let key = setup.name.to_string();
+            self.remote_setup_fields.entry(key).or_insert_with(|| {
+                let name = cx.new(|cx| {
+                    let mut i = TextInput::single_line(t!("setups-field-name"), cx);
+                    i.set_text(setup.name.to_string(), cx);
+                    i
+                });
+                let host = cx.new(|cx| {
+                    let mut i = TextInput::single_line("me@example.com", cx);
+                    i.set_text(setup.launch.host.clone().unwrap_or_default(), cx);
+                    i
+                });
+                let agent_dir = cx.new(|cx| {
+                    let mut i = TextInput::single_line("~/.pi/agent", cx);
+                    if let Some(p) = &setup.launch.agent_dir {
+                        i.set_text(p.display().to_string(), cx);
+                    }
+                    i
+                });
+                let executable = cx.new(|cx| {
+                    let mut i = TextInput::single_line(t!("remote-field-pi-placeholder"), cx);
+                    if let Some(p) = &setup.launch.executable {
+                        i.set_text(p.display().to_string(), cx);
+                    }
+                    i
+                });
+                RemoteSetupInputs {
+                    name,
+                    host,
+                    agent_dir,
+                    executable,
+                }
+            });
+        }
+    }
+
+    pub fn commit_remote_setup_fields(&mut self, original_name: &str, cx: &mut Context<Self>) {
+        let Some(fields) = self.remote_setup_fields.get(original_name) else {
+            return;
+        };
+        let name = fields.name.read(cx).text().to_string();
+        let host = fields.host.read(cx).text().to_string();
+        let agent_dir = fields.agent_dir.read(cx).text().to_string();
+        let executable = fields.executable.read(cx).text().to_string();
+        let settings = Settings::get(cx).clone();
+        match tabs::remote_setups_section::apply_remote_setup_edit(
+            &settings.remote_setups,
+            &settings.pi_setups,
+            original_name,
+            tabs::remote_setups_section::RemoteSetupPatch {
+                name: &name,
+                host: &host,
+                agent_dir: &agent_dir,
+                executable: &executable,
+            },
+        ) {
+            Ok(updated) => {
+                crate::settings::set(
+                    cx,
+                    "remote_setups",
+                    crate::setups::remote_to_json(&updated),
+                );
+                self.notice = None;
+            }
+            Err(err) => {
+                self.notice = Some((err, Color::Warning));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn add_remote_setup(&mut self, cx: &mut Context<Self>) {
+        let host = self.new_remote_host.read(cx).text().trim().to_string();
+        if !crate::setups::is_host(&host) {
+            self.notice = Some((t!("settings-remote-invalid-host"), Color::Warning));
+            cx.notify();
+            return;
+        }
+        let settings = Settings::get(cx).clone();
+        let name = (1..)
+            .map(|n| match n {
+                1 => host.clone(),
+                _ => format!("{host} {n}"),
+            })
+            .find(|candidate| {
+                !settings
+                    .all_setups()
+                    .any(|s| s.name.eq_ignore_ascii_case(candidate))
+            })
+            .unwrap_or_else(|| host.clone());
+        let mut updated = settings.remote_setups.clone();
+        let mut setup = crate::setups::PiSetup {
+            name: name.into(),
+            ..crate::setups::PiSetup::default()
+        };
+        setup.launch.host = Some(host);
+        updated.push(setup);
+        crate::settings::set(cx, "remote_setups", crate::setups::remote_to_json(&updated));
+        self.new_remote_host.update(cx, |i, cx| i.clear(cx));
         self.notice = None;
         cx.notify();
     }

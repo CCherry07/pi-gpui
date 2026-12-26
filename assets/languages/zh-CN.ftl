@@ -1528,6 +1528,9 @@ settings-rpc-recording-about = 在内存中保留最近 200 条收发 RPC 消息
 settings-view-payload-log = 查看负载日志
 settings-clear = 清空
 settings-rpc-log-empty = 尚未录制到 RPC 负载。请开启录制后在会话中发送一条消息。
+settings-reconnect = 重新连接
+settings-remote-invalid-host = 请输入有效的 SSH 主机地址（如 me@example.com 或 ~/.ssh/config 别名）。
+
 
 
 

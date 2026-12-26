@@ -1668,6 +1668,9 @@ settings-rpc-recording-about = Capture up to 200 recent inbound and outbound RPC
 settings-view-payload-log = View Payload Log
 settings-clear = Clear
 settings-rpc-log-empty = No RPC payloads recorded yet. Enable recording and interact with a session.
+settings-reconnect = Reconnect
+settings-remote-invalid-host = Enter a valid SSH host (for example me@example.com or an ~/.ssh/config alias).
+
 
 
 

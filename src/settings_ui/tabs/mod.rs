@@ -4,6 +4,7 @@ pub mod appearance;
 pub mod composer;
 pub mod general;
 pub mod pi_setups;
+pub mod remote_setups_section;
 pub mod shortcuts;
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};

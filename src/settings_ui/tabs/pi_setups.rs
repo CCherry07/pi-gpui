@@ -517,7 +517,8 @@ pub fn render(
         cx,
     );
 
-    // 2. Remote SSH Setups slot (Task 12 mounts remote_setups_section::render here)
+    // 2. Remote SSH Setups (migrated from hub/remote_setups.rs)
+    let remote_section = super::remote_setups_section::render(this, cx);
 
     // 3. Trusted Projects (`<agent_dir>/trust.json`)
     let agent_dir = this.selected_agent_dir(cx);
@@ -801,6 +802,7 @@ pub fn render(
         .w_full()
         .gap(px(16.))
         .child(local_section)
+        .child(remote_section)
         .child(trust_section)
         .child(diag_section)
         .into_any_element()
