@@ -2652,33 +2652,34 @@ mod tests {
 
     #[test]
     fn exported_pie_theme_round_trips_all_26_camel_case_tokens_and_overrides_apply() {
-        let mut full_track = ThemeModeOverrides::default();
-        full_track.background = Some(0x111111);
-        full_track.surface = Some(0x222222);
-        full_track.accent = Some(0x3366FF);
-        full_track.foreground = Some(0xEEEEEE);
-        full_track.user_bubble = Some(0x1A2B3C);
-        full_track.diff_added = Some(0x22AA44);
-        full_track.diff_removed = Some(0xCC3344);
-        full_track.md_heading = Some(0xFFFFFF);
-        full_track.md_link = Some(0x4488FF);
-        full_track.md_code = Some(0xFFAA44);
-        full_track.md_code_bg = Some(0x181818);
-        full_track.md_quote = Some(0x999999);
-        full_track.md_quote_border = Some(0x444444);
-        full_track.md_hr = Some(0x333333);
-        full_track.md_list_bullet = Some(0xBBBBBB);
-        full_track.syntax_keyword = Some(0xFF55AA);
-        full_track.syntax_type = Some(0x55FFCC);
-        full_track.syntax_string = Some(0xAAEE66);
-        full_track.syntax_number = Some(0xFFCC44);
-        full_track.syntax_comment = Some(0x778899);
-        full_track.syntax_function = Some(0x66BBFF);
-        full_track.syntax_attribute = Some(0xBB88FF);
-        full_track.syntax_variable = Some(0xEE9977);
-        full_track.terminal_background = Some(0x0D0D0D);
-        full_track.terminal_foreground = Some(0xF0F0F0);
-        full_track.terminal_cursor = Some(0x3366FF);
+        let full_track = ThemeModeOverrides {
+            background: Some(0x111111),
+            surface: Some(0x222222),
+            accent: Some(0x3366FF),
+            foreground: Some(0xEEEEEE),
+            user_bubble: Some(0x1A2B3C),
+            diff_added: Some(0x22AA44),
+            diff_removed: Some(0xCC3344),
+            md_heading: Some(0xFFFFFF),
+            md_link: Some(0x4488FF),
+            md_code: Some(0xFFAA44),
+            md_code_bg: Some(0x181818),
+            md_quote: Some(0x999999),
+            md_quote_border: Some(0x444444),
+            md_hr: Some(0x333333),
+            md_list_bullet: Some(0xBBBBBB),
+            syntax_keyword: Some(0xFF55AA),
+            syntax_type: Some(0x55FFCC),
+            syntax_string: Some(0xAAEE66),
+            syntax_number: Some(0xFFCC44),
+            syntax_comment: Some(0x778899),
+            syntax_function: Some(0x66BBFF),
+            syntax_attribute: Some(0xBB88FF),
+            syntax_variable: Some(0xEE9977),
+            terminal_background: Some(0x0D0D0D),
+            terminal_foreground: Some(0xF0F0F0),
+            terminal_cursor: Some(0x3366FF),
+        };
 
         let exported = ExportedPieTheme {
             name: "Studio Test".into(),

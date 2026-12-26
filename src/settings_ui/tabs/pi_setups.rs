@@ -831,7 +831,8 @@ mod tests {
     #[test]
     fn auth_json_is_never_previewable() {
         let files = crate::pi_config::config_files(Path::new("/tmp/fake-agent"));
-        assert_eq!(files.len(), 6);
+        assert_eq!(files.len(), 7);
+        assert!(files.iter().any(|(name, _, previewable)| *name == "budget.json" && *previewable));
         let auth = files.iter().find(|(name, _, _)| *name == "auth.json").unwrap();
         assert!(!auth.2, "auth.json must NEVER be previewable");
         for (name, _, previewable) in &files {

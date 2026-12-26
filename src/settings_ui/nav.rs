@@ -215,6 +215,8 @@ fn s_updates_t() -> String { t!("settings-search-updates") }
 fn s_updates_d() -> String { t!("settings-search-updates-desc") }
 fn s_theme_t() -> String { t!("settings-search-theme") }
 fn s_theme_d() -> String { t!("settings-search-theme-desc") }
+fn s_studio_t() -> String { t!("settings-search-color-studio") }
+fn s_studio_d() -> String { t!("settings-search-color-studio-desc") }
 fn s_fonts_t() -> String { t!("settings-search-fonts") }
 fn s_fonts_d() -> String { t!("settings-search-fonts-desc") }
 fn s_transcript_t() -> String { t!("settings-search-transcript") }
@@ -314,6 +316,16 @@ const SEARCH_ENTRIES: &[SettingSearchEntry] = &[
         keywords: &[
             "theme", "dark", "light", "oled", "vesper", "forge", "rust", "ink", "geist", "ayu",
             "tokyo", "catppuccin", "emerald", "主题", "深色", "浅色", "外观",
+        ],
+    },
+    SettingSearchEntry {
+        tab: SettingsTab::Appearance,
+        section_key: "appearance-color-studio",
+        title: s_studio_t,
+        description: s_studio_d,
+        keywords: &[
+            "color studio", "wcag", "contrast", "pie-theme", "custom theme", "overrides",
+            "token", "hex", "调色", "对比度", "自定义主题",
         ],
     },
     SettingSearchEntry {
@@ -450,17 +462,23 @@ const SEARCH_ENTRIES: &[SettingSearchEntry] = &[
     },
     SettingSearchEntry {
         tab: SettingsTab::UsageBudget,
-        section_key: "usage-placeholder",
+        section_key: "usage-budget",
         title: s_usage_t,
         description: s_usage_d,
-        keywords: &["usage", "budget", "cost", "tokens", "sqlite", "用量", "预算", "费用"],
+        keywords: &[
+            "usage", "budget", "budget.db", "budget.json", "cost", "tokens", "sqlite",
+            "invoice", "sync", "用量", "预算", "费用", "校准",
+        ],
     },
     SettingSearchEntry {
         tab: SettingsTab::Projects,
-        section_key: "projects-placeholder",
+        section_key: "projects-insights",
         title: s_projects_t,
         description: s_projects_d,
-        keywords: &["project", "context", "startup", "agents.md", "claude.md", "项目", "上下文"],
+        keywords: &[
+            "project", "context", "startup", "agents.md", "claude.md", "system.md",
+            "skills", "sessions", "worktree", "项目", "上下文", "多仓",
+        ],
     },
     SettingSearchEntry {
         tab: SettingsTab::Git,
@@ -636,6 +654,35 @@ mod tests {
             ("models.json", SettingsTab::Providers, "providers-custom"),
             ("pi-package", SettingsTab::Plugins, "plugins-packages"),
             ("hashline", SettingsTab::Features, "features-flags"),
+        ] {
+            let hits = search_settings(query);
+            assert!(
+                hits.iter()
+                    .any(|e| e.tab == expected_tab && e.section_key == expected_section),
+                "expected query {query:?} to hit ({expected_tab:?}, {expected_section}), got {:?}",
+                hits.iter()
+                    .map(|e| (e.tab, e.section_key))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn all_15_tabs_have_live_section_keys_with_zero_placeholders() {
+        for entry in search_catalog() {
+            assert!(
+                !entry.section_key.ends_with("-placeholder"),
+                "tab {:?} still uses placeholder section key {}",
+                entry.tab,
+                entry.section_key
+            );
+        }
+        for (query, expected_tab, expected_section) in [
+            ("budget", SettingsTab::UsageBudget, "usage-budget"),
+            ("预算", SettingsTab::UsageBudget, "usage-budget"),
+            ("wcag", SettingsTab::Appearance, "appearance-color-studio"),
+            ("pie-theme", SettingsTab::Appearance, "appearance-color-studio"),
+            ("agents.md", SettingsTab::Projects, "projects-insights"),
         ] {
             let hits = search_settings(query);
             assert!(

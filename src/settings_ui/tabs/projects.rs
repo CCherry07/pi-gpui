@@ -400,7 +400,7 @@ pub fn render(
             "projects-untrusted-banner",
             crate::sessions::display_path(&snap.focused_root),
             move |_, cx| {
-                let _ = entity_trust.update(cx, |this, cx| {
+                entity_trust.update(cx, |this, cx| {
                     this.trust_project_path(trust_target.clone(), cx);
                 });
             },

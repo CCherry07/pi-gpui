@@ -21,7 +21,7 @@ pub mod usage_budget;
 use gpui::{AnyElement, Context, Window};
 
 use super::SettingsWindow;
-use super::components::{SettingsLayoutTier, settings_placeholder_page};
+use super::components::SettingsLayoutTier;
 use crate::app_bridge::SettingsTab;
 
 pub fn render_tab(

@@ -1291,7 +1291,7 @@ pub fn render(
                     .on_change(move |next, _, cx| {
                         let mut updated = cfg_track.clone();
                         updated.track_usage = *next;
-                        let _ = entity_track.update(cx, |this, cx| {
+                        entity_track.update(cx, |this, cx| {
                             this.save_budget_config_async(updated, cx);
                         });
                     })
@@ -1310,7 +1310,7 @@ pub fn render(
                     .on_change(move |next, _, cx| {
                         let mut updated = cfg_gate.clone();
                         updated.enabled = *next;
-                        let _ = entity_gate.update(cx, |this, cx| {
+                        entity_gate.update(cx, |this, cx| {
                             this.save_budget_config_async(updated, cx);
                         });
                     })
@@ -1589,7 +1589,7 @@ pub fn render_rule_editor_modal(
                     Switch::new("budget-rule-autorenew-switch")
                         .checked(editor.auto_renew)
                         .on_change(move |next, _, cx| {
-                            let _ = entity_renew.update(cx, |this, cx| {
+                            entity_renew.update(cx, |this, cx| {
                                 if let Some(ed) = &mut this.budget_rule_editor {
                                     ed.auto_renew = *next;
                                     cx.notify();

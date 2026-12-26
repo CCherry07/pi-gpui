@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use crate::app_bridge::{AppBridge, HubCommand, SettingsTab};
+use crate::app_bridge::{AppBridge, HubCommand};
 use crate::file_view::FileView;
 use crate::ui::prelude::*;
 
@@ -288,62 +288,6 @@ pub fn settings_pi_rs_only_banner(
                 .size(LabelSize::XSmall)
                 .color(Color::Muted),
         )
-        .into_any_element()
-}
-
-/// Honest placeholder card for P1 / P2 roadmap tabs.
-pub fn settings_placeholder_page(
-    tab: SettingsTab,
-    phase_badge: &'static str,
-    title: String,
-    summary: String,
-    bullets: Vec<String>,
-    cx: &App,
-) -> AnyElement {
-    let colors = cx.theme().colors.clone();
-    let bullet_rows = bullets.into_iter().map(|item| {
-        h_flex()
-            .gap(px(8.))
-            .items_start()
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(Label::new(item).size(LabelSize::Small).color(Color::Muted)),
-            )
-            .into_any_element()
-    });
-
-    v_flex()
-        .id(ElementId::Name(format!("placeholder-{}", tab.slug()).into()))
-        .w_full()
-        .p(px(20.))
-        .gap(px(12.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(colors.border_variant)
-        .bg(colors.elevated_surface_background)
-        .child(
-            h_flex()
-                .gap(px(8.))
-                .items_center()
-                .child(
-                    gpuicn::badge::Badge::new(phase_badge)
-                        .variant(gpuicn::badge::BadgeVariant::Secondary),
-                )
-                .child(
-                    Label::new(title)
-                        .size(LabelSize::Default)
-                        .weight(FontWeight::SEMIBOLD),
-                ),
-        )
-        .child(Label::new(summary).size(LabelSize::Small).color(Color::Muted))
-        .child(v_flex().gap(px(6.)).pt(px(4.)).children(bullet_rows))
         .into_any_element()
 }
 

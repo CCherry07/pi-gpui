@@ -1344,6 +1344,8 @@ settings-search-updates = 工作区与更新
 settings-search-updates-desc = 文件标签页位置与应用自动更新策略
 settings-search-theme = 主题与预设
 settings-search-theme-desc = 浅色/深色模式与 11 套双轨主题预设
+settings-search-color-studio = 双轨调色工作室与 .pie-theme.json
+settings-search-color-studio-desc = 独立定制 26 项语义色 Token、实时工作区预览、WCAG 2.1 对比度检查与主题导入导出
 settings-search-fonts = 排版与缩放
 settings-search-fonts-desc = 界面缩放、字体家族、缩进宽度与滚动条
 settings-search-transcript = 对话展示
@@ -1393,28 +1395,6 @@ settings-search-queue-desc = 插话（Steering）与追问（Follow-up）队列�
 settings-search-compaction = 压缩、重试与存储
 settings-search-compaction-desc = 自动压缩阈值、失败重试参数与删除会话确认
 
-settings-placeholder-features-summary = pi-rs 一等运行时特性开关将在 P1 阶段交付。
-settings-placeholder-features-b1 = 支持在全局与项目作用域切换 skills、promptTemplates、sessionTransfer、memory、subagents、schedule 与 hashline。
-settings-placeholder-features-b2 = 展示继承来源与覆盖状态，并受项目信任门控保护。
-settings-placeholder-features-b3 = 检测到上游 JS pi 时自动展示降级说明。
-
-settings-placeholder-mcp-summary = 完整的 MCP 服务管理与工具探测将在 P1 阶段交付。
-settings-placeholder-mcp-b1 = 秒开磁盘 mcp.json 并异步合并 pi mcp list 实时连接状态。
-settings-placeholder-mcp-b2 = 支持 stdio 与 Streamable HTTP 增删改及 OAuth 登录。
-settings-placeholder-mcp-b3 = 展开查看各服务暴露的工具列表、资源与错误诊断。
-
-settings-placeholder-skills-summary = 多源技能目录浏览与创作工具将在 P1 阶段交付。
-settings-placeholder-skills-b1 = 扫描全局、共享与项目技能目录并校验 frontmatter。
-settings-placeholder-skills-b2 = 支持 SKILL.md 就地预览、模板新建与安全移入回收站。
-settings-placeholder-skills-b3 = 支持切换 enableSkillCommands 斜杠自动补全开关。
-
-settings-placeholder-usage-summary = 用量观测大盘与预算门控将在 P2 阶段交付。
-settings-placeholder-usage-b1 = 只读 SQLite 用量统计、每日柱状图与滑动窗口拆分。
-settings-placeholder-usage-b2 = 预算门控与 /budget sync 校准。
-
-settings-placeholder-projects-summary = 项目启动上下文预算洞察将在 P2 阶段交付。
-settings-placeholder-projects-b1 = 分析会话启动加载的 AGENTS.md / CLAUDE.md、技能与指令文件。
-settings-placeholder-projects-b2 = 估算 Token 占用并标注单仓与子目录多仓中的遮蔽文件。
 
 ## 个人设置页与主题快切浮层
 

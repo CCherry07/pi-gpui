@@ -378,15 +378,6 @@ pub enum BudgetConfigState {
     ConfigError(String),
 }
 
-impl BudgetConfigState {
-    pub fn config(&self) -> Option<&BudgetConfig> {
-        match self {
-            Self::TrackingOnly(cfg) | Self::GateActive(cfg) => Some(cfg),
-            Self::Inactive | Self::ConfigError(_) => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetTimezone {
     Local,

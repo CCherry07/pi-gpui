@@ -733,7 +733,7 @@ mod tests {
         };
 
         // Untrusted: .pi/SYSTEM.md must be inactive with reason and excluded from total
-        let untrusted = analyze(&agent_dir, &project, None, "git", &[launch.clone()]);
+        let untrusted = analyze(&agent_dir, &project, None, "git", std::slice::from_ref(&launch));
         assert_eq!(untrusted.project_trust, TrustState::Asked);
         assert_eq!(untrusted.memory_tokens, 100 + 200 + 300);
         assert_eq!(untrusted.system_tokens, 0);
@@ -756,7 +756,7 @@ mod tests {
 
         // Trust project -> .pi/SYSTEM.md + demo skill catalog become active
         crate::trust::set_decision(&project, &agent_dir, Some(true)).unwrap();
-        let trusted = analyze(&agent_dir, &project, None, "git", &[launch.clone()]);
+        let trusted = analyze(&agent_dir, &project, None, "git", std::slice::from_ref(&launch));
         assert_eq!(trusted.project_trust, TrustState::Trusted);
         assert_eq!(trusted.system_tokens, 400);
         assert!(trusted.skills_catalog_tokens > 0);
@@ -822,7 +822,7 @@ mod tests {
         fs::write(&session_file, &session_body).unwrap();
 
         // 1. Multi-repo overview discovers repo-a and repo-b + session stats
-        let multi_snap = analyze(&agent_dir, &multi, None, "git", &[launch.clone()]);
+        let multi_snap = analyze(&agent_dir, &multi, None, "git", std::slice::from_ref(&launch));
         assert_eq!(multi_snap.repos.len(), 2);
         assert_eq!(multi_snap.repos[0].label, "repo-a");
         assert_eq!(multi_snap.repos[0].branch.as_deref(), Some("main"));

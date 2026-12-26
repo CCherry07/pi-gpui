@@ -1481,6 +1481,8 @@ settings-search-updates = Workspace & Updates
 settings-search-updates-desc = File tabs placement and automatic app updates
 settings-search-theme = Theme & Presets
 settings-search-theme-desc = Light/Dark mode and 11 dual-track theme presets
+settings-search-color-studio = Color Studio & .pie-theme.json
+settings-search-color-studio-desc = Edit 26 semantic tokens per track with live preview, WCAG 2.1 checks, and theme import/export
 settings-search-fonts = Typography & Scale
 settings-search-fonts-desc = UI scale, fonts, tab width, and scrollbars
 settings-search-transcript = Transcript Display
@@ -1530,28 +1532,6 @@ settings-search-queue-desc = Steering and follow-up delivery modes
 settings-search-compaction = Compaction, Retry & Storage
 settings-search-compaction-desc = Auto-compaction thresholds, retries, and delete confirmation
 
-settings-placeholder-features-summary = First-party pi-rs runtime feature toggles will arrive in P1.
-settings-placeholder-features-b1 = Manage skills, promptTemplates, sessionTransfer, memory, subagents, schedule, and hashline across Global and Project scopes.
-settings-placeholder-features-b2 = Inspect inherited overrides and trust gating before modifying .pi/settings.json.
-settings-placeholder-features-b3 = Graceful degradation when running upstream JS pi.
-
-settings-placeholder-mcp-summary = Full MCP server management and tool inspection will arrive in P1.
-settings-placeholder-mcp-b1 = Instant disk read of mcp.json combined with live pi mcp list status probing.
-settings-placeholder-mcp-b2 = Add, edit, and remove stdio and Streamable HTTP servers with OAuth sign-in.
-settings-placeholder-mcp-b3 = Inspect exposed tools, resources, and error diagnostics per server.
-
-settings-placeholder-skills-summary = Multi-directory Skills browser and authoring tools will arrive in P1.
-settings-placeholder-skills-b1 = Scan agent, shared, and project skill folders with frontmatter validation.
-settings-placeholder-skills-b2 = Preview SKILL.md inline, create new skills from templates, or move obsolete skills to Trash.
-settings-placeholder-skills-b3 = Toggle enableSkillCommands for slash-command autocompletion.
-
-settings-placeholder-usage-summary = Usage analytics and budget gating will arrive in P2.
-settings-placeholder-usage-b1 = Read-only SQLite usage metrics with daily spend charts and sliding window breakdowns.
-settings-placeholder-usage-b2 = Budget thresholds and /budget sync calibration.
-
-settings-placeholder-projects-summary = Startup context budget inspection will arrive in P2.
-settings-placeholder-projects-b1 = Inspect AGENTS.md / CLAUDE.md, skills, and instruction files loaded at session start.
-settings-placeholder-projects-b2 = Estimated token footprint and shadowed-file diagnostics across single and multi-repo folders.
 
 ## Settings Personal Tabs & Theme Popover
 
