@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use futures::lock::Mutex;
 use gpui::{
-    AnyElement, App, Asset as _, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding,
-    ListAlignment, ListOffset, ListState, MouseButton, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TextRun, Window, actions, div, list, point, px,
+    AnyElement, App, Asset as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, Pixels, ScrollHandle,
+    SharedString, Subscription, Task, TextRun, Window, actions, div, list, point, px,
 };
 
 use crate::chat::{CloseFind, FindInSession, FindNext, FindPrevious, Submit};
@@ -26,6 +26,13 @@ use crate::ui::prelude::*;
 use crate::ui::{AnimationTicker, SyntaxColors};
 
 actions!(file_view, [CopySelection, NextChange, PreviousChange]);
+
+pub enum FileViewEvent {
+    Annotate { path: PathBuf, quote: String },
+    Quote { path: PathBuf, quote: String },
+}
+
+impl EventEmitter<FileViewEvent> for FileView {}
 
 const KEY_CONTEXT: &str = "FileView";
 const FILE_FIND_CONTEXT: &str = "FileFind";
@@ -58,36 +65,17 @@ const CHANGE_STRIP_WIDTH: f32 = 3.;
 const UNWRAPPED_WIDTH_SLACK: f32 = 24.;
 
 pub fn bind_keys(cx: &mut gpui::App) {
-    cx.bind_keys([
-        KeyBinding::new(
-            &crate::keys::binding("cmd-c"),
-            CopySelection,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-f"),
-            FindInSession,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(&crate::keys::binding("cmd-g"), FindNext, Some(KEY_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-g"),
-            FindPrevious,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-f8"),
-            NextChange,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-f8"),
-            PreviousChange,
-            Some(KEY_CONTEXT),
-        ),
+    let bindings = [
+        crate::keys::key_binding("cmd-c", CopySelection, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-f", FindInSession, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-g", FindNext, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-g", FindPrevious, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-f8", NextChange, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-f8", PreviousChange, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CloseFind, Some(FILE_FIND_CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(KEY_CONTEXT)),
-    ]);
+    ];
+    cx.bind_keys(bindings);
     // The usual find keys on Linux and Windows.
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -957,7 +945,7 @@ impl FileView {
                 }
                 input.select_all_text(cx);
             });
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -966,7 +954,7 @@ impl FileView {
         if self.find.take().is_some() {
             self.selection
                 .update(cx, |selection, cx| selection.set_find(None, cx));
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
             cx.notify();
         }
     }
@@ -1145,7 +1133,7 @@ impl FileView {
         let offset = self.h_scroll.offset();
         let scroll_left = sideways_scroll(
             -offset.x,
-            self.h_scroll.max_offset().width,
+            self.h_scroll.max_offset().x,
             bounds.left()..bounds.right(),
             scroller.left() + gutter + margin..scroller.right() - margin,
         );
@@ -1305,6 +1293,49 @@ impl FileView {
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.set_wrap(!this.wrap, cx)))
             });
+        let selected_quote = self
+            .selection
+            .read(cx)
+            .selected_text()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let selection_actions = selected_quote.map(|quote| {
+            let path_annot = self.path.clone();
+            let path_quote = self.path.clone();
+            let q_annot = quote.clone();
+            h_flex()
+                .gap(px(4.))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .child(
+                    Button::new("file-sel-annotate", t!("annot-action-annotate"))
+                        .icon(IconName::Pencil)
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selection.update(cx, |s, cx| s.clear(cx));
+                            cx.emit(FileViewEvent::Annotate {
+                                path: path_annot.clone(),
+                                quote: q_annot.clone(),
+                            });
+                        })),
+                )
+                .child(
+                    Button::new("file-sel-quote", t!("annot-action-quote"))
+                        .icon(IconName::Message)
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Filled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selection.update(cx, |s, cx| s.clear(cx));
+                            cx.emit(FileViewEvent::Quote {
+                                path: path_quote.clone(),
+                                quote: quote.clone(),
+                            });
+                        })),
+                )
+        });
         h_flex()
             .flex_none()
             .h(ui_px(34., cx))
@@ -1314,13 +1345,21 @@ impl FileView {
             .border_color(colors.border_variant)
             .bg(colors.panel_background)
             .child(
-                div().flex_1().min_w(px(0.)).child(
-                    Label::new(crate::sessions::display_path(&self.path))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .child(FileTypeIcon::from_path_buf(&self.path).size(IconSize::Small))
+                    .child(
+                        div().flex_1().min_w(px(0.)).child(
+                            Label::new(crate::sessions::display_path(&self.path))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    ),
             )
+            .children(selection_actions)
             .children(preview_toggle)
             .children(wrap_toggle)
             .child(
@@ -1912,7 +1951,7 @@ fn picture_fits(width: f32, height: f32) -> bool {
 /// The size in pixels gpui renders an SVG at. An SVG declares any size it
 /// likes, and rendering a huge one would allocate gigabytes.
 fn svg_size(source: &[u8]) -> Result<(f32, f32), String> {
-    let tree = usvg::Tree::from_data(source, &usvg::Options::default())
+    let tree = usvg::Tree::from_data(source, &usvg::Options::default(), &usvg::Resolvers::default())
         .map_err(|error| error.to_string())?;
     let size = tree.size();
     Ok((size.width() * SVG_SCALE, size.height() * SVG_SCALE))

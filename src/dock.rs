@@ -4,44 +4,36 @@
 
 use serde_json::{Value, json};
 
-use crate::ui::IconName;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PanelKind {
     Sessions,
     Files,
     Diff,
+    Terminal,
+    Sidecar,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 3] = [PanelKind::Sessions, PanelKind::Files, PanelKind::Diff];
+    pub const ALL: [PanelKind; 5] = [
+        PanelKind::Sessions,
+        PanelKind::Files,
+        PanelKind::Diff,
+        PanelKind::Terminal,
+        PanelKind::Sidecar,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             PanelKind::Sessions => "sessions",
             PanelKind::Files => "files",
             PanelKind::Diff => "diff",
+            PanelKind::Terminal => "terminal",
+            PanelKind::Sidecar => "sidecar",
         }
     }
 
     fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.key() == key)
-    }
-
-    pub fn title(self) -> String {
-        match self {
-            PanelKind::Sessions => t!("panel-projects"),
-            PanelKind::Files => t!("panel-files"),
-            PanelKind::Diff => t!("panel-changes"),
-        }
-    }
-
-    pub fn icon(self) -> IconName {
-        match self {
-            PanelKind::Sessions => IconName::Message,
-            PanelKind::Files => IconName::Folder,
-            PanelKind::Diff => IconName::Diff,
-        }
     }
 }
 
@@ -52,13 +44,6 @@ pub enum DockSide {
 }
 
 impl DockSide {
-    pub fn other(self) -> Self {
-        match self {
-            DockSide::Left => DockSide::Right,
-            DockSide::Right => DockSide::Left,
-        }
-    }
-
     fn key(self) -> &'static str {
         match self {
             DockSide::Left => "left",
@@ -69,14 +54,14 @@ impl DockSide {
     pub fn min_width(self) -> f32 {
         match self {
             DockSide::Left => 200.,
-            DockSide::Right => 260.,
+            DockSide::Right => 280.,
         }
     }
 
     pub fn max_width(self) -> f32 {
         match self {
             DockSide::Left => 480.,
-            DockSide::Right => 760.,
+            DockSide::Right => 960.,
         }
     }
 }
@@ -89,11 +74,6 @@ pub struct Dock {
 }
 
 impl Dock {
-    /// Open and holding something to show.
-    pub fn is_shown(&self) -> bool {
-        self.open && self.active.is_some()
-    }
-
     fn fix_active(&mut self) {
         if !self.active.is_some_and(|kind| self.panels.contains(&kind)) {
             self.active = self.panels.first().copied();
@@ -118,7 +98,12 @@ impl Default for Docks {
                 width: 272.,
             },
             right: Dock {
-                panels: vec![PanelKind::Files, PanelKind::Diff],
+                panels: vec![
+                    PanelKind::Files,
+                    PanelKind::Diff,
+                    PanelKind::Terminal,
+                    PanelKind::Sidecar,
+                ],
                 active: Some(PanelKind::Files),
                 open: false,
                 width: 360.,
@@ -148,31 +133,6 @@ impl Docks {
         } else {
             DockSide::Right
         }
-    }
-
-    pub fn is_visible(&self, kind: PanelKind) -> bool {
-        let dock = self.dock(self.side_of(kind));
-        dock.open && dock.active == Some(kind)
-    }
-
-    /// Opens the panel's dock with the panel in front.
-    pub fn show(&mut self, kind: PanelKind) {
-        let dock = self.dock_mut(self.side_of(kind));
-        dock.open = true;
-        dock.active = Some(kind);
-    }
-
-    pub fn move_panel(&mut self, kind: PanelKind, to: DockSide) {
-        let from = self.side_of(kind);
-        if from == to {
-            return;
-        }
-        self.dock_mut(from).panels.retain(|panel| *panel != kind);
-        self.dock_mut(from).fix_active();
-        let dock = self.dock_mut(to);
-        dock.panels.push(kind);
-        dock.active = Some(kind);
-        dock.open = true;
     }
 
     pub fn to_json(&self) -> Value {
@@ -233,17 +193,13 @@ mod tests {
     #[test]
     fn layout_round_trips() {
         let mut docks = Docks::default();
-        docks.move_panel(PanelKind::Sessions, DockSide::Right);
-        docks.right.width = 400.;
+        docks.left.open = false;
+        docks.right.open = true;
+        docks.right.width = 480.;
         let restored = Docks::from_json(&docks.to_json());
-        assert!(restored.left.panels.is_empty());
-        assert_eq!(restored.left.active, None);
-        assert_eq!(
-            restored.right.panels,
-            vec![PanelKind::Files, PanelKind::Diff, PanelKind::Sessions]
-        );
-        assert_eq!(restored.right.active, Some(PanelKind::Sessions));
-        assert_eq!(restored.right.width, 400.);
+        assert!(!restored.left.open);
+        assert!(restored.right.open);
+        assert_eq!(restored.right.width, 480.);
     }
 
     #[test]
@@ -258,17 +214,10 @@ mod tests {
             vec![PanelKind::Files, PanelKind::Sessions]
         );
         assert_eq!(docks.left.active, Some(PanelKind::Files));
-        assert_eq!(docks.right.panels, vec![PanelKind::Diff]);
+        assert_eq!(
+            docks.right.panels,
+            vec![PanelKind::Diff, PanelKind::Terminal, PanelKind::Sidecar]
+        );
         assert_eq!(docks.right.active, Some(PanelKind::Diff));
-    }
-
-    #[test]
-    fn moving_the_last_panel_empties_the_dock() {
-        let mut docks = Docks::default();
-        docks.move_panel(PanelKind::Sessions, DockSide::Right);
-        assert!(!docks.left.is_shown());
-        assert!(docks.is_visible(PanelKind::Sessions));
-        docks.move_panel(PanelKind::Sessions, DockSide::Left);
-        assert_eq!(docks.right.active, Some(PanelKind::Files));
     }
 }

@@ -151,17 +151,14 @@ impl HubView {
                 }))
         });
         deferred(
-            anchored().position(menu.position).child(
-                v_flex()
-                    .id("project-menu")
-                    .w(px(220.))
-                    .p(px(4.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.elevated_surface_background)
-                    .shadow_lg()
-                    .occlude()
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    gpuicn::theme::primitives::surface::menu(
+                        v_flex().id("project-menu").w(px(220.)).occlude(),
+                        cx.ui_theme(),
+                    )
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.project_menu = None;
                         cx.notify();

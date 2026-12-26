@@ -39,6 +39,10 @@ pub(super) enum Gutter {
 #[derive(Clone, Debug)]
 pub(super) struct TreeLine {
     pub id: String,
+    /// Anchor parent entry before this node (skipping passthrough config
+    /// entries like `model_change`). Used when checking out *before* a user
+    /// message under `pi-rs`'s native `navigate_tree`.
+    pub parent_id: Option<String>,
     pub kind: NodeKind,
     /// Full text, for the preview and for editing a user message again.
     pub text: String,
@@ -52,12 +56,43 @@ pub(super) struct TreeLine {
 
 struct Visible {
     id: String,
+    parent_id: Option<String>,
     kind: NodeKind,
     text: String,
     label: Option<String>,
     active: bool,
     /// Indices into the node list, in append order.
     children: Vec<usize>,
+}
+
+/// Bookkeeping entries that may sit between an assistant reply and the next
+/// user prompt without acting as a separate conversation turn anchor.
+fn is_passthrough_config_entry(entry_type: Option<&str>) -> bool {
+    matches!(
+        entry_type,
+        Some("model_change" | "thinking_level_change" | "active_tools_change")
+    )
+}
+
+/// Resolves the checkout anchor immediately before `entry_id`, walking past
+/// passthrough config entries when they themselves have a parent.
+fn branch_anchor_parent_id<'a>(
+    entry_id: &'a str,
+    parents: &HashMap<&'a str, Option<&'a str>>,
+    entry_types: &HashMap<&'a str, &'a str>,
+) -> Option<&'a str> {
+    let mut anchor = parents.get(entry_id).copied().flatten()?;
+    let mut visited = HashSet::from([entry_id]);
+    while is_passthrough_config_entry(entry_types.get(anchor).copied()) {
+        if !visited.insert(anchor) {
+            break;
+        }
+        let Some(next) = parents.get(anchor).copied().flatten() else {
+            break;
+        };
+        anchor = next;
+    }
+    Some(anchor)
 }
 
 /// Where to move for a transcript message, without opening the tree.
@@ -149,6 +184,7 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         .unwrap_or_default();
 
     let mut parents: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut entry_types: HashMap<&str, &str> = HashMap::new();
     let mut labels: HashMap<&str, &str> = HashMap::new();
     for entry in entries {
         let Some(id) = entry["id"].as_str() else {
@@ -156,6 +192,9 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         };
         let parent = entry["parentId"].as_str().filter(|parent| *parent != id);
         parents.insert(id, parent);
+        if let Some(entry_type) = entry["type"].as_str() {
+            entry_types.insert(id, entry_type);
+        }
         if entry["type"] == "label"
             && let Some(target) = entry["targetId"].as_str()
         {
@@ -190,6 +229,7 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         entry_parents.push(parents.get(id).copied().flatten());
         nodes.push(Visible {
             id: id.to_string(),
+            parent_id: branch_anchor_parent_id(id, &parents, &entry_types).map(str::to_string),
             kind,
             text,
             label: labels.get(id).map(|label| label.to_string()),
@@ -265,15 +305,50 @@ fn describe(entry: &Value) -> Option<(NodeKind, String)> {
             match message["role"].as_str()? {
                 "user" => Some((NodeKind::User, crate::sessions::message_text(message))),
                 "assistant" => {
-                    let text: Vec<&str> = message["content"]
+                    let blocks: Vec<&Value> = message["content"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter(|block| block["type"] == "text")
-                        .filter_map(|block| block["text"].as_str())
-                        .filter(|text| !text.trim().is_empty())
+                        .filter(|block| {
+                            block["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        })
                         .collect();
-                    (!text.is_empty()).then(|| (NodeKind::Assistant, text.join("\n\n")))
+                    if blocks.is_empty() {
+                        return None;
+                    }
+                    let has_tool_call = super::message_has_tool_call(message);
+                    let stop_reason = super::parse_stop_reason(message);
+                    let mut commentary = Vec::new();
+                    let mut final_or_unphased = Vec::new();
+                    let mut has_explicit_final = false;
+                    for block in &blocks {
+                        let text = block["text"].as_str().unwrap_or_default();
+                        match super::parse_block_phase(block) {
+                            Some(super::AssistantPhase::Commentary) => commentary.push(text),
+                            Some(super::AssistantPhase::FinalAnswer) => {
+                                has_explicit_final = true;
+                                final_or_unphased.push(text);
+                            }
+                            None => final_or_unphased.push(text),
+                        }
+                    }
+                    let chosen = if !has_tool_call
+                        && !commentary.is_empty()
+                        && (has_explicit_final
+                            || (!final_or_unphased.is_empty()
+                                && stop_reason == Some(super::StopReason::Stop)))
+                    {
+                        final_or_unphased
+                    } else {
+                        blocks
+                            .iter()
+                            .filter_map(|block| block["text"].as_str())
+                            .collect()
+                    };
+                    (!chosen.is_empty()).then(|| (NodeKind::Assistant, chosen.join("\n\n")))
                 }
                 _ => None,
             }
@@ -328,6 +403,7 @@ fn emit_chain(
 fn line(node: &Visible, gutter: Vec<Gutter>) -> TreeLine {
     TreeLine {
         id: node.id.clone(),
+        parent_id: node.parent_id.clone(),
         kind: node.kind,
         text: node.text.clone(),
         gutter,
@@ -350,6 +426,137 @@ pub(super) fn branch_start(lines: &[TreeLine], index: usize) -> usize {
                     && matches!(line.gutter.last(), Some(Gutter::Tee | Gutter::Corner)))
         })
         .unwrap_or(0)
+}
+
+/// Sibling branch metadata for an active user message on the current path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct UserBranchInfo {
+    /// Entry id of the active user message on the current branch.
+    pub active_entry_id: String,
+    /// Normalized text fingerprint (whitespace-collapsed) for reliable matching.
+    pub text_key: String,
+    /// 0-based index of the active sibling within `sibling_leaf_ids`.
+    pub current_index: usize,
+    /// Leaf entry id to navigate to for each sibling branch (in chronological order).
+    pub sibling_leaf_ids: Vec<String>,
+}
+
+/// Computes sibling branch switch targets for every active user message in a
+/// `get_entries` response. When a parent entry has multiple child user branches,
+/// each sibling maps to the newest leaf entry in its subtree so clicking `<`/`>`
+/// jumps cleanly into that branch's latest state.
+pub(super) fn compute_user_branch_siblings(data: &Value) -> Vec<UserBranchInfo> {
+    let entries = data["entries"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+    let mut parents: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut entry_types: HashMap<&str, &str> = HashMap::new();
+    let mut children_map: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut user_texts: HashMap<&str, String> = HashMap::new();
+    let mut ordered_ids: Vec<&str> = Vec::new();
+
+    for entry in entries {
+        let Some(id) = entry["id"].as_str() else {
+            continue;
+        };
+        ordered_ids.push(id);
+        let parent = entry["parentId"].as_str().filter(|p| *p != id);
+        parents.insert(id, parent);
+        if let Some(entry_type) = entry["type"].as_str() {
+            entry_types.insert(id, entry_type);
+        }
+        if let Some(parent_id) = parent {
+            children_map.entry(parent_id).or_default().push(id);
+        }
+        if let Some((NodeKind::User, text)) = describe(entry) {
+            user_texts.insert(id, text);
+        }
+    }
+
+    // Active path from root to leaf.
+    let mut active_path: Vec<&str> = Vec::new();
+    let mut active_set: HashSet<&str> = HashSet::new();
+    let mut cursor = data["leafId"].as_str();
+    while let Some(id) = cursor {
+        if !active_set.insert(id) {
+            break;
+        }
+        active_path.push(id);
+        cursor = parents.get(id).copied().flatten();
+    }
+    active_path.reverse();
+
+    // Group user entries by their branch anchor parent (skipping passthrough
+    // config entries, or root `""` when none exists).
+    let mut siblings_by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+    for &id in &ordered_ids {
+        if !user_texts.contains_key(id) {
+            continue;
+        }
+        let parent_key = branch_anchor_parent_id(id, &parents, &entry_types).unwrap_or("");
+        siblings_by_parent.entry(parent_key).or_default().push(id);
+    }
+
+    // Helper: newest visible descendant leaf under `start` (preferring last
+    // child in append order while ignoring non-message bookkeeping entries).
+    let visible_ids: HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = e["id"].as_str()?;
+            let is_msg = e["type"] == "message"
+                || e["type"] == "compaction"
+                || e["type"] == "branch_summary";
+            is_msg.then_some(id)
+        })
+        .collect();
+    let deepest_leaf = |start: &str| -> String {
+        let mut cur = start;
+        let mut last_visible = start;
+        let mut seen = HashSet::new();
+        while seen.insert(cur) {
+            if visible_ids.contains(cur) {
+                last_visible = cur;
+            }
+            match children_map.get(cur).and_then(|kids| {
+                kids.iter()
+                    .rev()
+                    .copied()
+                    .find(|k| visible_ids.contains(k))
+                    .or_else(|| kids.last().copied())
+            }) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        last_visible.to_string()
+    };
+
+    let mut result = Vec::new();
+    for id in active_path {
+        let Some(text) = user_texts.get(id) else {
+            continue;
+        };
+        let parent_key = branch_anchor_parent_id(id, &parents, &entry_types).unwrap_or("");
+        let siblings = siblings_by_parent
+            .get(parent_key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let current_index = siblings.iter().position(|&s| s == id).unwrap_or(0);
+        let sibling_leaf_ids = siblings.iter().map(|&s| deepest_leaf(s)).collect();
+        let text_key: String = text.split_whitespace().collect();
+        result.push(UserBranchInfo {
+            active_entry_id: id.to_string(),
+            text_key,
+            current_index,
+            sibling_leaf_ids,
+        });
+    }
+    result
 }
 
 /// The next line that starts a branch (has a connector), after `index`.
@@ -485,5 +692,90 @@ mod tests {
         assert_eq!(next_branch(&lines, 2), Some(4));
         assert_eq!(branch_start(&lines, 5), 4);
         assert_eq!(branch_start(&lines, 3), 2);
+    }
+
+    #[test]
+    fn mixed_phase_assistant_entry_matches_final_answer_text() {
+        let data = json!({
+            "leafId": "a1",
+            "entries": [
+                message("u1", None, "user", "summarize"),
+                {
+                    "type": "message",
+                    "id": "a1",
+                    "parentId": "u1",
+                    "message": {
+                        "role": "assistant",
+                        "stopReason": "stop",
+                        "content": [
+                            { "type": "text", "text": "Reviewing changes.", "phase": "commentary" },
+                            { "type": "text", "text": "All done.", "phase": "final_answer" }
+                        ]
+                    }
+                }
+            ]
+        });
+        let target = jump_target(&data, NodeKind::Assistant, 0, "All done.").unwrap();
+        assert_eq!(target.id, "a1");
+        assert_eq!(target.text, "All done.");
+    }
+
+    #[test]
+    fn computes_sibling_branches_for_active_user_messages() {
+        let siblings = compute_user_branch_siblings(&sample());
+        assert_eq!(siblings.len(), 2);
+        assert_eq!(siblings[0].active_entry_id, "u1");
+        assert_eq!(siblings[0].sibling_leaf_ids.len(), 1);
+        assert_eq!(siblings[1].active_entry_id, "u3");
+        assert_eq!(siblings[1].current_index, 1);
+        assert_eq!(siblings[1].sibling_leaf_ids, vec!["a2", "a3"]);
+    }
+
+    #[test]
+    fn user_jump_target_resolves_parent_anchor_skipping_config_entries() {
+        let data = json!({
+            "leafId": "a2_alt",
+            "entries": [
+                { "type": "model_change", "id": "m0", "parentId": null },
+                message("u1", Some("m0"), "user", "first"),
+                message("a1", Some("u1"), "assistant", "reply 1"),
+                { "type": "model_change", "id": "m1", "parentId": "a1" },
+                { "type": "thinking_level_change", "id": "t1", "parentId": "m1" },
+                message("u2", Some("t1"), "user", "original"),
+                message("a2", Some("u2"), "assistant", "reply 2"),
+                message("u2_alt", Some("a1"), "user", "edited"),
+                message("a2_alt", Some("u2_alt"), "assistant", "reply 2 alt"),
+            ],
+        });
+
+        let u1 = jump_target(&data, NodeKind::User, 1, "first").unwrap();
+        assert_eq!(u1.id, "u1");
+        assert_eq!(u1.parent_id.as_deref(), Some("m0"));
+
+        let u2_alt = jump_target(&data, NodeKind::User, 0, "edited").unwrap();
+        assert_eq!(u2_alt.id, "u2_alt");
+        assert_eq!(u2_alt.parent_id.as_deref(), Some("a1"));
+
+        let (lines, _) = flatten(&data);
+        let u2 = lines.iter().find(|line| line.id == "u2").unwrap();
+        assert_eq!(u2.parent_id.as_deref(), Some("a1"));
+
+        // Both branches group together despite passthrough config entries before `u2`.
+        let siblings = compute_user_branch_siblings(&data);
+        assert_eq!(siblings.len(), 2);
+        assert_eq!(siblings[1].active_entry_id, "u2_alt");
+        assert_eq!(siblings[1].current_index, 1);
+        assert_eq!(siblings[1].sibling_leaf_ids, vec!["a2", "a2_alt"]);
+
+        // A user message at the absolute root (no parent entry) has no parent anchor.
+        let root_only = json!({
+            "leafId": "a1",
+            "entries": [
+                message("u1", None, "user", "solo"),
+                message("a1", Some("u1"), "assistant", "answer"),
+            ],
+        });
+        let solo = jump_target(&root_only, NodeKind::User, 0, "solo").unwrap();
+        assert_eq!(solo.parent_id, None);
     }
 }

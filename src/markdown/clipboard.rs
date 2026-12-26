@@ -25,6 +25,7 @@ pub(super) fn selected_markdown(nodes: &[Node], range: Range<usize>) -> Option<S
         return None;
     }
     markdown.push_str(selection.suffix);
+    let markdown = crate::selectable::strip_inline_icon_spacers(&markdown);
     (!markdown.is_empty()).then_some(markdown)
 }
 
@@ -241,6 +242,25 @@ impl<'a> Selection<'a> {
                     self.nodes(children, events);
                     close_nonempty(events, mark, TagEnd::BlockQuote(None));
                 }
+                Node::Alert { kind, children } => {
+                    let mark = events.len();
+                    events.push(Event::Start(Tag::BlockQuote(None)));
+                    events.push(Event::Start(Tag::Paragraph));
+                    events.push(Event::Text(kind.marker().into()));
+                    events.push(Event::End(TagEnd::Paragraph));
+                    self.nodes(children, events);
+                    if events.len() == mark + 4 {
+                        events.truncate(mark);
+                    } else {
+                        events.push(Event::End(TagEnd::BlockQuote(None)));
+                    }
+                }
+                Node::Math(text) => {
+                    let range = self.take(text);
+                    if let Some(text) = text.get(range).filter(|text| !text.is_empty()) {
+                        events.push(Event::DisplayMath(text.into()));
+                    }
+                }
                 Node::List { start, items } => self.list(*start, items, events),
                 Node::Table { rows, header } => self.table(rows, *header, events),
             }
@@ -372,30 +392,43 @@ fn close_nonempty(events: &mut Vec<Event<'_>>, start: usize, end: TagEnd) -> boo
 }
 
 fn inline_events<'a>(inline: &'a Inline, range: Range<usize>, events: &mut Vec<Event<'a>>) {
+    use crate::selectable::INLINE_ICON_SPACER;
     let mut cursor = range.start;
     let mut active = Vec::new();
     for (span, style) in &inline.spans {
-        let start = span.start.max(cursor);
-        let end = span.end.min(range.end);
-        if start >= end {
+        let span_start = span.start.max(cursor);
+        let span_end = span.end.min(range.end);
+        if span_start >= span_end {
             continue;
         }
-        inline_run(inline.text.get(cursor..start), None, &mut active, events);
-        if style
-            .link
-            .as_ref()
-            .is_some_and(|(label_start, _)| *label_start == start)
+        inline_run(inline.text.get(cursor..span_start), None, &mut active, events);
+        let content_start = if style.file_icon.is_some()
+            && inline
+                .text
+                .get(span.clone())
+                .is_some_and(|s| s.starts_with(INLINE_ICON_SPACER))
         {
-            // Adjacent labels can have the same destination and formatting.
-            close_tags(&mut active, 0, events);
+            (span.start + INLINE_ICON_SPACER.len()).max(span_start)
+        } else {
+            span_start
+        };
+        if content_start < span_end {
+            if style
+                .link
+                .as_ref()
+                .is_some_and(|(label_start, _)| *label_start == span_start)
+            {
+                // Adjacent labels can have the same destination and formatting.
+                close_tags(&mut active, 0, events);
+            }
+            inline_run(
+                inline.text.get(content_start..span_end),
+                Some(style),
+                &mut active,
+                events,
+            );
         }
-        inline_run(
-            inline.text.get(start..end),
-            Some(style),
-            &mut active,
-            events,
-        );
-        cursor = end;
+        cursor = span_end;
     }
     inline_run(
         inline.text.get(cursor..range.end),
@@ -693,5 +726,89 @@ mod tests {
         assert_eq!(parse(&copied), nodes, "{copied}");
         let copied = selected_markdown(&nodes, "Before\nA ".len().."Before\nA cat".len());
         assert_eq!(copied.as_deref(), Some("![A cat](cat.png)"));
+    }
+
+    #[test]
+    fn selected_markdown_strips_inline_icon_spacers() {
+        use crate::selectable::INLINE_ICON_SPACER;
+        let text = format!("Check {INLINE_ICON_SPACER}src/chat.rs:42 now");
+        let start = "Check ".len();
+        let end = start + INLINE_ICON_SPACER.len() + "src/chat.rs:42".len();
+        let nodes = vec![Node::Paragraph {
+            inline: Inline {
+                text: text.clone(),
+                spans: vec![(
+                    start..end,
+                    SpanStyle {
+                        code: true,
+                        mention: Some("src/chat.rs:42".into()),
+                        file_icon: Some("rust"),
+                        ..Default::default()
+                    },
+                )],
+            },
+            tight: false,
+        }];
+        let full = selected_markdown(&nodes, 0..text.len()).unwrap();
+        assert!(!full.contains('\u{2060}'), "leaked WJ in {full:?}");
+        assert!(!full.contains('\u{00A0}'), "leaked NBSP in {full:?}");
+        assert!(full.contains("`src/chat.rs:42`"), "unexpected output {full:?}");
+    }
+
+    #[test]
+    fn selected_markdown_strips_partial_inline_icon_spacers() {
+        use crate::selectable::INLINE_ICON_SPACER;
+        let text = format!(
+            "Check {INLINE_ICON_SPACER}src/chat.rs:42 in 100\u{00A0}ms and {INLINE_ICON_SPACER}Cargo.toml now"
+        );
+        let p1_start = "Check ".len();
+        let p1_end = p1_start + INLINE_ICON_SPACER.len() + "src/chat.rs:42".len();
+        let p2_start = p1_end + " in 100\u{00A0}ms and ".len();
+        let p2_end = p2_start + INLINE_ICON_SPACER.len() + "Cargo.toml".len();
+        let nodes = vec![Node::Paragraph {
+            inline: Inline {
+                text: text.clone(),
+                spans: vec![
+                    (
+                        p1_start..p1_end,
+                        SpanStyle {
+                            code: true,
+                            mention: Some("src/chat.rs:42".into()),
+                            file_icon: Some("rust"),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        p2_start..p2_end,
+                        SpanStyle {
+                            code: true,
+                            mention: Some("Cargo.toml".into()),
+                            file_icon: Some("toml"),
+                            ..Default::default()
+                        },
+                    ),
+                ],
+            },
+            tight: false,
+        }];
+
+        // Start mid-spacer of pill 1 (after leading \u{2060}, inside \u{00A0}\u{00A0}):
+        let mid_start = p1_start + '\u{2060}'.len_utf8();
+        let after_start = selected_markdown(&nodes, mid_start..p1_end).unwrap();
+        assert_eq!(after_start, "`src/chat.rs:42`");
+
+        // End mid-spacer of pill 1 (inside \u{00A0}\u{00A0}):
+        let mid_end = p1_start + '\u{2060}'.len_utf8() + '\u{00A0}'.len_utf8();
+        let before_end = selected_markdown(&nodes, 0..mid_end).unwrap();
+        assert_eq!(before_end, "Check ");
+
+        // Strictly inside spacer (just \u{00A0}\u{00A0}):
+        let only_nbsp_end = mid_start + '\u{00A0}'.len_utf8() * 2;
+        assert_eq!(selected_markdown(&nodes, mid_start..only_nbsp_end), None);
+
+        // Span across pill 1 mid-spacer -> real NBSP -> pill 2 mid-spacer:
+        let p2_mid = p2_start + '\u{2060}'.len_utf8() + '\u{00A0}'.len_utf8();
+        let cross = selected_markdown(&nodes, mid_start..p2_mid).unwrap();
+        assert_eq!(cross, "`src/chat.rs:42` in 100\u{00A0}ms and ");
     }
 }

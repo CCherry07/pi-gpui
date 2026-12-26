@@ -279,7 +279,7 @@ impl HubView {
             input
         });
         let subscription = cx.observe(&input, |this, _, cx| this.folder_typed(cx));
-        window.focus(&input.read(cx).focus_handle(cx));
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         self.folder_picker = Some(FolderPicker {
             setup: setup.clone(),
             host,
@@ -551,7 +551,7 @@ impl HubView {
                         }
                         this.select_folder(node.clone(), cx);
                         if let Some(picker) = &this.folder_picker {
-                            window.focus(&picker.input.read(cx).focus_handle(cx));
+                            window.focus(&picker.input.read(cx).focus_handle(cx), cx);
                         }
                     }))
                     .into_any_element()
@@ -573,20 +573,18 @@ impl HubView {
         let count = picker.tree.rows().len();
         let typed = picker.input.read(cx).text();
         let complete = picker.tree.full(&typed).is_some();
-        let dialog = v_flex()
-            .id("folder-picker")
-            .w(px(520.))
-            .max_w(relative(0.9))
-            .h(ui_px(500., cx))
-            .max_h(relative(0.86))
-            .p(px(16.))
-            .gap(px(12.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .occlude()
+        let dialog = gpuicn::theme::primitives::surface::modal(
+            v_flex()
+                .id("folder-picker")
+                .w(px(520.))
+                .max_w(relative(0.9))
+                .h(ui_px(500., cx))
+                .max_h(relative(0.86))
+                .p(px(16.))
+                .gap(px(12.))
+                .occlude(),
+            cx.ui_theme(),
+        )
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &FolderUp, _, cx| this.move_folder_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &FolderDown, _, cx| this.move_folder_selection(1, cx)))
@@ -630,7 +628,7 @@ impl HubView {
                             count,
                             cx.processor(|this, range, _, cx| this.render_folder_rows(range, cx)),
                         )
-                        .track_scroll(picker.scroll.clone())
+                        .track_scroll(&picker.scroll)
                         .size_full()
                         .p(px(4.)),
                     )

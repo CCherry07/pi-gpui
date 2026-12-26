@@ -1,7 +1,286 @@
-use gpui::{App, Global, Hsla, SharedString, rgba};
+//! Single application theme backed directly by `gpuicn::UiTheme`.
+//!
+//! `gpuicn::UiTheme` is the sole theme source of truth: calling
+//! [`install_ui_theme`] updates `gpuicn`, `gpui-kit` / `gpui-component` /
+//! `gpui-base`, and derives [`Theme`] from those exact tokens so every view
+//! across `pi-code` stays 100% palette-consistent without a dual-theme bridge.
 
-/// Semantic color tokens, named after Zed's theme schema so components read
-/// the same way as Zed's `ui` crate.
+use gpui::{App, Global, Hsla, Rgba, SharedString, rgba};
+pub use gpuicn::{ThemeMode as UiThemeMode, UiTheme};
+
+/// Built-in shadcn / `gpuicn` presets available in Settings.
+const PRESETS: &[(&str, &str)] = &[
+    ("pie", "Pie"),
+    ("neutral", "Neutral"),
+    ("zinc", "Zinc"),
+    ("slate", "Slate"),
+    ("stone", "Stone"),
+];
+
+const ZINC_CSS: &str = r#"
+:root {
+  --background: #ffffff;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #09090b;
+  --sidebar-accent: #f4f4f5;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #e4e4e7;
+}
+.dark {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #18181b;
+  --card-foreground: #fafafa;
+  --popover: #18181b;
+  --popover-foreground: #fafafa;
+  --primary: #e4e4e7;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --border: #27272a;
+  --input: #3f3f46;
+  --ring: #71717a;
+  --sidebar: #18181b;
+  --sidebar-foreground: #fafafa;
+  --sidebar-accent: #27272a;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #27272a;
+}
+"#;
+
+const SLATE_CSS: &str = r#"
+:root {
+  --background: #ffffff;
+  --foreground: #020617;
+  --card: #ffffff;
+  --card-foreground: #020617;
+  --popover: #ffffff;
+  --popover-foreground: #020617;
+  --primary: #0f172a;
+  --primary-foreground: #f8fafc;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #94a3b8;
+  --sidebar: #f8fafc;
+  --sidebar-foreground: #020617;
+  --sidebar-accent: #f1f5f9;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: #e2e8f0;
+}
+.dark {
+  --background: #020617;
+  --foreground: #f8fafc;
+  --card: #0f172a;
+  --card-foreground: #f8fafc;
+  --popover: #0f172a;
+  --popover-foreground: #f8fafc;
+  --primary: #e2e8f0;
+  --primary-foreground: #0f172a;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #1e293b;
+  --accent-foreground: #f8fafc;
+  --border: #1e293b;
+  --input: #334155;
+  --ring: #64748b;
+  --sidebar: #0f172a;
+  --sidebar-foreground: #f8fafc;
+  --sidebar-accent: #1e293b;
+  --sidebar-accent-foreground: #f8fafc;
+  --sidebar-border: #1e293b;
+}
+"#;
+
+const STONE_CSS: &str = r#"
+:root {
+  --background: #ffffff;
+  --foreground: #0c0a09;
+  --card: #ffffff;
+  --card-foreground: #0c0a09;
+  --popover: #ffffff;
+  --popover-foreground: #0c0a09;
+  --primary: #1c1917;
+  --primary-foreground: #fafaf9;
+  --secondary: #f5f5f4;
+  --secondary-foreground: #1c1917;
+  --muted: #f5f5f4;
+  --muted-foreground: #78716c;
+  --accent: #f5f5f4;
+  --accent-foreground: #1c1917;
+  --border: #e7e5e4;
+  --input: #e7e5e4;
+  --ring: #a8a29e;
+  --sidebar: #fafaf9;
+  --sidebar-foreground: #0c0a09;
+  --sidebar-accent: #f5f5f4;
+  --sidebar-accent-foreground: #1c1917;
+  --sidebar-border: #e7e5e4;
+}
+.dark {
+  --background: #0c0a09;
+  --foreground: #fafaf9;
+  --card: #1c1917;
+  --card-foreground: #fafaf9;
+  --popover: #1c1917;
+  --popover-foreground: #fafaf9;
+  --primary: #e7e5e4;
+  --primary-foreground: #1c1917;
+  --secondary: #292524;
+  --secondary-foreground: #fafaf9;
+  --muted: #292524;
+  --muted-foreground: #a8a29e;
+  --accent: #292524;
+  --accent-foreground: #fafaf9;
+  --border: #292524;
+  --input: #44403c;
+  --ring: #78716c;
+  --sidebar: #1c1917;
+  --sidebar-foreground: #fafaf9;
+  --sidebar-accent: #292524;
+  --sidebar-accent-foreground: #fafaf9;
+  --sidebar-border: #292524;
+}
+"#;
+
+const PIE_CSS: &str = r#"
+:root {
+  --background: #ffffff;
+  --foreground: #1c1c1e;
+  --card: #ffffff;
+  --card-foreground: #1c1c1e;
+  --popover: #ffffff;
+  --popover-foreground: #1c1c1e;
+  --primary: #1c1c1e;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #1c1c1e;
+  --muted: #f5f5f7;
+  --muted-foreground: #707070;
+  --accent: #ececef;
+  --accent-foreground: #1c1c1e;
+  --info: #007aff;
+  --success: #268547;
+  --warning: #c97310;
+  --destructive: #c9302c;
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #007aff;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #1c1c1e;
+  --sidebar-accent: #ebebed;
+  --sidebar-accent-foreground: #1c1c1e;
+  --sidebar-border: #ebebeb;
+}
+.dark {
+  --background: #171717;
+  --foreground: #ebebf0;
+  --card: #222222;
+  --card-foreground: #ebebf0;
+  --popover: #262626;
+  --popover-foreground: #ebebf0;
+  --primary: #ebebf0;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #ebebf0;
+  --muted: #262626;
+  --muted-foreground: #9e9e9e;
+  --accent: #2c2c2c;
+  --accent-foreground: #ebebf0;
+  --info: #3b9eff;
+  --success: #63b07a;
+  --warning: #f0a444;
+  --destructive: #f16b68;
+  --border: #2e2e2e;
+  --input: #363636;
+  --ring: #3b9eff;
+  --sidebar: #1e1e1e;
+  --sidebar-foreground: #ebebf0;
+  --sidebar-accent: #2c2c2c;
+  --sidebar-accent-foreground: #ebebf0;
+  --sidebar-border: #282828;
+}
+"#;
+
+/// All built-in `gpuicn` palette presets `(id, display_name)`.
+pub fn presets() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PRESETS.iter().copied()
+}
+
+/// Resolves a preset identifier or display name (case-insensitive).
+pub fn preset_id(name: &str) -> Option<&'static str> {
+    let key = name.trim();
+    PRESETS.iter().find_map(|&(id, label)| {
+        (id.eq_ignore_ascii_case(key) || label.eq_ignore_ascii_case(key)).then_some(id)
+    })
+}
+
+/// Display label for a preset identifier.
+pub fn preset_label(id: &str) -> &'static str {
+    PRESETS
+        .iter()
+        .find_map(|&(preset, label)| (preset == id).then_some(label))
+        .unwrap_or("Pie")
+}
+
+/// Builds a pure `gpuicn::UiTheme` for `preset` and `dark`.
+pub fn build_ui_theme(preset: &str, dark: bool) -> UiTheme {
+    let mode = if dark {
+        UiThemeMode::Dark
+    } else {
+        UiThemeMode::Light
+    };
+    let css = match preset {
+        "zinc" => Some(ZINC_CSS),
+        "slate" => Some(SLATE_CSS),
+        "stone" => Some(STONE_CSS),
+        "neutral" => None,
+        _ => Some(PIE_CSS),
+    };
+    match css.and_then(|src| UiTheme::from_shadcn_css(src, mode).ok()) {
+        Some(theme) => theme,
+        None if dark => UiTheme::neutral_dark(),
+        None => UiTheme::neutral_light(),
+    }
+}
+
+/// Installs `ui_theme` as the sole application theme for `gpuicn`, `gpui-kit`,
+/// and `pi-code` views alike.
+pub fn install_ui_theme(cx: &mut App, preset: &str, name: SharedString, ui_theme: UiTheme) {
+    let derived = Theme::from_ui_theme_for_preset(preset, name, &ui_theme);
+    UiTheme::set(cx, ui_theme);
+    cx.set_global(derived);
+}
+
+/// Semantic color slots projected directly from [`UiTheme::colors`] and
+/// [`UiTheme::control`], plus code syntax colors.
 #[derive(Clone)]
 pub struct ThemeColors {
     pub title_bar_background: Hsla,
@@ -38,11 +317,212 @@ pub struct ThemeColors {
     pub info_background: Hsla,
     /// Behind fenced code in answers.
     pub code_block_background: Hsla,
+    /// Right-aligned user message bubble background.
+    pub user_bubble: Hsla,
+    /// Semantic Markdown rendering tokens (aligned with Pie's `ThemeMarkdownColors`).
+    pub markdown: MarkdownColors,
     pub syntax: SyntaxColors,
 }
 
-/// Code colors, one per scope group (see `highlight.rs`). The palettes are
-/// the syntax themes pi-gui pairs with each preset.
+/// Dedicated Markdown semantic colors modeled on Pie's `ThemeMarkdownColors`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkdownColors {
+    pub heading: Hsla,
+    pub link: Hsla,
+    pub inline_code: Hsla,
+    pub inline_code_bg: Hsla,
+    pub quote: Hsla,
+    pub quote_border: Hsla,
+    pub hr: Hsla,
+    pub list_bullet: Hsla,
+    pub code_header_bg: Hsla,
+    pub selection_bg: Hsla,
+}
+
+impl MarkdownColors {
+    /// Pie Default Light markdown tokens (`ThemePalette.swift` + Option C airy links).
+    pub fn pie_light() -> Self {
+        Self {
+            heading: hex(0x1c1c1eff),
+            link: hex(0x0969daff),
+            inline_code: hex(0x242426ff),
+            inline_code_bg: hex(0x000000ff).opacity(0.048),
+            quote: hex(0x707070ff),
+            quote_border: hex(0xe8e8e8ff),
+            hr: hex(0xe8e8e8ff),
+            list_bullet: hex(0x1c1c1eff),
+            code_header_bg: hex(0x000000ff).opacity(0.032),
+            selection_bg: hex(0xb3d6ffff).opacity(0.55),
+        }
+    }
+
+    /// Pie Default Dark markdown tokens (`ThemePalette.swift` + Option C airy links).
+    pub fn pie_dark() -> Self {
+        Self {
+            heading: hex(0xe8e8ecff),
+            link: hex(0x58a6ffff),
+            inline_code: hex(0xe4e4e8ff),
+            inline_code_bg: hex(0xffffffff).opacity(0.07),
+            quote: hex(0x9e9e9eff),
+            quote_border: hex(0x2e2e2eff),
+            hr: hex(0x2e2e2eff),
+            list_bullet: hex(0xe8e8ecff),
+            code_header_bg: hex(0xffffffff).opacity(0.04),
+            selection_bg: hex(0x264363ff).opacity(0.72),
+        }
+    }
+
+    fn from_ui_theme(ui: &UiTheme) -> Self {
+        let c = ui.colors;
+        let dark = ui.mode == UiThemeMode::Dark;
+        let fg: Hsla = c.foreground.into();
+        let muted: Hsla = c.muted_foreground.into();
+        let info: Hsla = c.info.into();
+        let border: Hsla = c.border.into();
+        Self {
+            heading: fg,
+            link: info,
+            inline_code: fg,
+            inline_code_bg: if dark {
+                hex(0xffffffff).opacity(0.07)
+            } else {
+                hex(0x000000ff).opacity(0.048)
+            },
+            quote: muted,
+            quote_border: border,
+            hr: if dark { border } else { border.opacity(0.82) },
+            list_bullet: fg,
+            code_header_bg: if dark {
+                hex(0xffffffff).opacity(0.04)
+            } else {
+                hex(0x000000ff).opacity(0.032)
+            },
+            selection_bg: info.opacity(0.30),
+        }
+    }
+}
+
+impl ThemeColors {
+    pub fn from_ui_theme(ui: &UiTheme) -> Self {
+        Self::from_ui_theme_for_preset("neutral", ui)
+    }
+
+    pub fn from_ui_theme_for_preset(preset: &str, ui: &UiTheme) -> Self {
+        let c = ui.colors;
+        let ctl = ui.control();
+        let dark = ui.mode == UiThemeMode::Dark;
+        let is_pie = preset.eq_ignore_ascii_case("pie");
+        let tint_bg = |color: Rgba| -> Hsla {
+            let color: Hsla = color.into();
+            color.opacity(if dark { 0.16 } else { 0.10 })
+        };
+        let border: Hsla = if is_pie {
+            if dark {
+                hex(0xffffffff).opacity(0.10)
+            } else {
+                hex(0x000000ff).opacity(0.095)
+            }
+        } else {
+            c.border.into()
+        };
+        let border_variant: Hsla = if is_pie {
+            if dark {
+                hex(0xffffffff).opacity(0.065)
+            } else {
+                hex(0x000000ff).opacity(0.06)
+            }
+        } else if dark {
+            border
+        } else {
+            border.opacity(0.82)
+        };
+        let accent: Hsla = c.info.into();
+        let muted_fg: Hsla = c.muted_foreground.into();
+        let fg: Hsla = c.foreground.into();
+        let sidebar: Hsla = c.sidebar.into();
+        let editor_background: Hsla = c.background.into();
+        let code_block_background: Hsla = if is_pie {
+            if dark {
+                hex(0x1e1e1eff)
+            } else {
+                hex(0xf6f7f9ff)
+            }
+        } else if dark {
+            c.card.into()
+        } else {
+            c.muted.into()
+        };
+        let user_bubble: Hsla = if is_pie {
+            if dark {
+                hex(0x223953ff)
+            } else {
+                hex(0xe7f3ffff)
+            }
+        } else {
+            editor_background.blend(accent.opacity(if dark { 0.20 } else { 0.11 }))
+        };
+        let markdown = if is_pie {
+            if dark {
+                MarkdownColors::pie_dark()
+            } else {
+                MarkdownColors::pie_light()
+            }
+        } else {
+            MarkdownColors::from_ui_theme(ui)
+        };
+        let syntax = if is_pie {
+            if dark {
+                SyntaxColors::pie_dark()
+            } else {
+                SyntaxColors::pie_light()
+            }
+        } else if dark {
+            SyntaxColors::github_dark()
+        } else {
+            SyntaxColors::github_light()
+        };
+        Self {
+            title_bar_background: sidebar,
+            title_bar_inactive_background: sidebar,
+            panel_background: sidebar,
+            editor_background,
+            elevated_surface_background: c.card.into(),
+            element_background: c.secondary.into(),
+            element_hover: c.accent.into(),
+            element_active: ctl.pressed.into(),
+            element_selected: c.accent.into(),
+            ghost_element_hover: ctl.ghost_hover.into(),
+            ghost_element_active: ctl.pressed.into(),
+            ghost_element_selected: c.accent.into(),
+            border,
+            border_variant,
+            border_focused: c.ring.into(),
+            text: fg,
+            text_muted: muted_fg,
+            text_placeholder: muted_fg.opacity(0.75),
+            text_disabled: muted_fg.opacity(0.48),
+            text_accent: accent,
+            icon: fg,
+            icon_muted: muted_fg,
+            icon_disabled: muted_fg.opacity(0.48),
+            icon_accent: accent,
+            error: c.destructive.into(),
+            error_background: tint_bg(c.destructive),
+            warning: c.warning.into(),
+            warning_background: tint_bg(c.warning),
+            success: c.success.into(),
+            success_background: tint_bg(c.success),
+            info: c.info.into(),
+            info_background: tint_bg(c.info),
+            code_block_background,
+            user_bubble,
+            markdown,
+            syntax,
+        }
+    }
+}
+
+/// Code colors, one per scope group (see `highlight.rs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SyntaxColors {
     pub comment: Hsla,
@@ -110,6 +590,22 @@ impl SyntaxColors {
         }
     }
 
+    /// Pie Default Dark syntax palette (`ThemePalette.swift` + `transcript.css`).
+    pub fn pie_dark() -> Self {
+        Self::from_palette(Self::palette(
+            0x7f8c98, 0xfc5fa3, 0xfc6a5d, 0xd0bf69, 0x67b7a4, 0x9ef1dd, 0xd0bf69, 0xfc5fa3, None,
+            0xa167e6, 0x9ef1dd, 0xa167e6,
+        ))
+    }
+
+    /// Pie Default Light syntax palette (`ThemePalette.swift` + `transcript.css`).
+    pub fn pie_light() -> Self {
+        Self::from_palette(Self::palette(
+            0x6a737d, 0x9b2393, 0xc41a16, 0x1c00cf, 0x326d74, 0x0b4f79, 0x1c00cf, 0x9b2393, None,
+            0x5c2699, 0x0b4f79, 0x5c2699,
+        ))
+    }
+
     /// GitHub Dark Default.
     pub fn github_dark() -> Self {
         Self::from_palette(Self::palette(
@@ -125,203 +621,63 @@ impl SyntaxColors {
             0x0550ae, 0x116329, 0x0550ae,
         ))
     }
-
-    /// The syntax theme pi-gui uses for a preset and variant.
-    pub fn for_pi_gui_preset(preset: &str, dark: bool) -> Self {
-        let palette = match (preset, dark) {
-            ("vscode", true) => Self::palette(
-                0x6a9955, 0x569cd6, 0xce9178, 0xb5cea8, 0xdcdcaa, 0x4ec9b0, 0x569cd6, 0xd4d4d4,
-                None, 0x9cdcfe, 0x569cd6, 0x9cdcfe,
-            ),
-            ("vscode", false) => Self::palette(
-                0x008000, 0x0000ff, 0xa31515, 0x098658, 0x795e26, 0x267f99, 0x0000ff, 0x000000,
-                None, 0x001080, 0x800000, 0xe50000,
-            ),
-            ("catppuccin", true) => Self::palette(
-                0x9399b2,
-                0xcba6f7,
-                0xa6e3a1,
-                0xfab387,
-                0x89b4fa,
-                0xf9e2af,
-                0xfab387,
-                0x94e2d5,
-                Some(0x9399b2),
-                0xb4befe,
-                0xcba6f7,
-                0xf9e2af,
-            ),
-            ("catppuccin", false) => Self::palette(
-                0x7c7f93,
-                0x8839ef,
-                0x40a02b,
-                0xfe640b,
-                0x1e66f5,
-                0xdf8e1d,
-                0xfe640b,
-                0x179299,
-                Some(0x7c7f93),
-                0x7287fd,
-                0x8839ef,
-                0xdf8e1d,
-            ),
-            ("tokyo-night", true) => Self::palette(
-                0x565f89,
-                0xbb9af7,
-                0x9ece6a,
-                0xff9e64,
-                0x7aa2f7,
-                0x2ac3de,
-                0xff9e64,
-                0x89ddff,
-                Some(0x89ddff),
-                0x73daca,
-                0xf7768e,
-                0xbb9af7,
-            ),
-            ("nord", true) => Self::palette(
-                0x616e88, 0x81a1c1, 0xa3be8c, 0xb48ead, 0x88c0d0, 0x8fbcbb, 0x81a1c1, 0x81a1c1,
-                None, 0xd8dee9, 0x81a1c1, 0x8fbcbb,
-            ),
-            ("dracula", true) => Self::palette(
-                0x6272a4, 0xff79c6, 0xf1fa8c, 0xbd93f9, 0x50fa7b, 0x8be9fd, 0xbd93f9, 0xff79c6,
-                None, 0x66d9ef, 0xff79c6, 0x50fa7b,
-            ),
-            ("gruvbox", true) => Self::palette(
-                0x928374, 0xfb4934, 0xb8bb26, 0xd3869b, 0xfabd2f, 0xfabd2f, 0xd3869b, 0x8ec07c,
-                None, 0x83a598, 0x8ec07c, 0xfabd2f,
-            ),
-            // default, github and ayu use GitHub's themes, as do the light
-            // variants without a palette here.
-            (_, true) => return Self::github_dark(),
-            (_, false) => return Self::github_light(),
-        };
-        Self::from_palette(palette)
-    }
 }
 
 pub struct Theme {
     pub name: SharedString,
+    pub mode: UiThemeMode,
     pub colors: ThemeColors,
 }
 
 impl Global for Theme {}
 
 impl Theme {
-    /// Dark themes have a dark editor background.
+    pub fn from_ui_theme(name: SharedString, ui: &UiTheme) -> Self {
+        Self::from_ui_theme_for_preset("neutral", name, ui)
+    }
+
+    pub fn from_ui_theme_for_preset(preset: &str, name: SharedString, ui: &UiTheme) -> Self {
+        Self {
+            name,
+            mode: ui.mode,
+            colors: ThemeColors::from_ui_theme_for_preset(preset, ui),
+        }
+    }
+
+    /// Default dark theme fixture for unit tests.
+    #[cfg(test)]
+    pub fn dark_default() -> Self {
+        let ui = build_ui_theme("pie", true);
+        Self::from_ui_theme_for_preset("pie", SharedString::new_static("Pie Dark"), &ui)
+    }
+
+    /// True when the active `gpuicn::UiTheme` is dark.
     pub fn is_dark(&self) -> bool {
-        self.colors.editor_background.l < 0.5
-    }
-}
-
-impl Theme {
-    /// The built-in Ayu themes, derived the way pi-gui derives its Ayu preset.
-    pub fn ayu(dark: bool) -> Self {
-        let mut theme = super::pi_gui_theme::theme("ayu", dark);
-        theme.name = SharedString::new_static(if dark { "Ayu Dark" } else { "Ayu Light" });
-        theme
+        self.mode == UiThemeMode::Dark
     }
 
-    /// Values from Zed's bundled "Ayu Dark" theme (assets/themes/ayu/ayu.json,
-    /// MIT, Copyright (c) 2016 Ike Ku).
-    pub fn ayu_dark() -> Self {
-        Self {
-            name: SharedString::new_static("Ayu Dark"),
-            colors: ThemeColors {
-                title_bar_background: hex(0x313337ff),
-                title_bar_inactive_background: hex(0x1f2127ff),
-                panel_background: hex(0x1f2127ff),
-                editor_background: hex(0x0d1016ff),
-                elevated_surface_background: hex(0x1f2127ff),
-                element_background: hex(0x1f2127ff),
-                element_hover: hex(0x2d2f34ff),
-                element_active: hex(0x3e4043ff),
-                element_selected: hex(0x3e4043ff),
-                ghost_element_hover: hex(0x2d2f34ff),
-                ghost_element_active: hex(0x3e4043ff),
-                ghost_element_selected: hex(0x3e4043ff),
-                border: hex(0x3f4043ff),
-                border_variant: hex(0x2d2f34ff),
-                border_focused: hex(0x1b4a6eff),
-                text: hex(0xbfbdb6ff),
-                text_muted: hex(0x8a8986ff),
-                text_placeholder: hex(0x696a6aff),
-                text_disabled: hex(0x696a6aff),
-                text_accent: hex(0x5ac1feff),
-                icon: hex(0xbfbdb6ff),
-                icon_muted: hex(0x8a8986ff),
-                icon_disabled: hex(0x696a6aff),
-                icon_accent: hex(0x5ac1feff),
-                error: hex(0xef7177ff),
-                error_background: hex(0x48161bff),
-                warning: hex(0xfeb454ff),
-                warning_background: hex(0x572815ff),
-                success: hex(0xaad84cff),
-                success_background: hex(0x294113ff),
-                info: hex(0x5ac1feff),
-                info_background: hex(0x0d2f4eff),
-                code_block_background: hex(0x0d1016ff),
-                syntax: SyntaxColors::github_dark(),
-            },
-        }
-    }
-
-    /// Values from Zed's bundled "One Dark" theme (assets/themes/one/one.json,
-    /// MIT, Copyright (c) 2014 GitHub Inc.).
-    pub fn one_dark() -> Self {
-        Self {
-            name: SharedString::new_static("One Dark"),
-            colors: ThemeColors {
-                title_bar_background: hex(0x3b414dff),
-                title_bar_inactive_background: hex(0x2e343eff),
-                panel_background: hex(0x2f343eff),
-                editor_background: hex(0x282c33ff),
-                elevated_surface_background: hex(0x2f343eff),
-                element_background: hex(0x2e343eff),
-                element_hover: hex(0x363c46ff),
-                element_active: hex(0x454a56ff),
-                element_selected: hex(0x454a56ff),
-                ghost_element_hover: hex(0x363c46ff),
-                ghost_element_active: hex(0x454a56ff),
-                ghost_element_selected: hex(0x454a56ff),
-                border: hex(0x464b57ff),
-                border_variant: hex(0x363c46ff),
-                border_focused: hex(0x47679eff),
-                text: hex(0xdce0e5ff),
-                text_muted: hex(0xa9afbcff),
-                text_placeholder: hex(0x878a98ff),
-                text_disabled: hex(0x878a98ff),
-                text_accent: hex(0x74ade8ff),
-                icon: hex(0xdce0e5ff),
-                icon_muted: hex(0xa9afbcff),
-                icon_disabled: hex(0x878a98ff),
-                icon_accent: hex(0x74ade8ff),
-                error: hex(0xd07277ff),
-                error_background: hex(0xd0727726),
-                warning: hex(0xdec184ff),
-                warning_background: hex(0xdec18426),
-                success: hex(0xa1c181ff),
-                success_background: hex(0xa1c18126),
-                info: hex(0x74ade8ff),
-                info_background: hex(0x74ade826),
-                code_block_background: hex(0x282c33ff),
-                syntax: SyntaxColors::github_dark(),
-            },
-        }
+    /// Background color for right-aligned user message bubbles.
+    pub fn user_bubble(&self) -> Hsla {
+        self.colors.user_bubble
     }
 }
 
 pub trait ActiveTheme {
     fn theme(&self) -> &Theme;
+    fn ui_theme(&self) -> &UiTheme;
 }
 
 impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
         self.global::<Theme>()
     }
+
+    fn ui_theme(&self) -> &UiTheme {
+        UiTheme::read(self)
+    }
 }
 
-/// Semantic text and icon colors, as in Zed's `ui::Color`.
+/// Semantic text and icon colors projected from the active `UiTheme`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Color {
     #[default]
@@ -364,4 +720,44 @@ impl Color {
 
 fn hex(value: u32) -> Hsla {
     rgba(value).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_gpuicn_preset_builds_clean_light_and_dark_themes() {
+        for (id, label) in presets() {
+            assert_eq!(preset_id(id), Some(id));
+            assert_eq!(preset_id(label), Some(id));
+
+            let light = build_ui_theme(id, false);
+            assert_eq!(light.mode, UiThemeMode::Light, "{id} light mode");
+            let light_theme = Theme::from_ui_theme_for_preset(id, label.into(), &light);
+            assert!(!light_theme.is_dark());
+
+            let dark = build_ui_theme(id, true);
+            assert_eq!(dark.mode, UiThemeMode::Dark, "{id} dark mode");
+            let dark_theme = Theme::from_ui_theme_for_preset(id, label.into(), &dark);
+            assert!(dark_theme.is_dark());
+        }
+    }
+
+    #[test]
+    fn pie_preset_uses_pie_page_markdown_and_syntax_palettes() {
+        let light_ui = build_ui_theme("pie", false);
+        let light = Theme::from_ui_theme_for_preset("pie", "Pie Light".into(), &light_ui);
+        assert_eq!(light.colors.code_block_background, hex(0xf6f7f9ff));
+        assert_eq!(light.user_bubble(), hex(0xe7f3ffff));
+        assert_eq!(light.colors.markdown, MarkdownColors::pie_light());
+        assert_eq!(light.colors.syntax, SyntaxColors::pie_light());
+
+        let dark_ui = build_ui_theme("pie", true);
+        let dark = Theme::from_ui_theme_for_preset("pie", "Pie Dark".into(), &dark_ui);
+        assert_eq!(dark.colors.code_block_background, hex(0x1e1e1eff));
+        assert_eq!(dark.user_bubble(), hex(0x223953ff));
+        assert_eq!(dark.colors.markdown, MarkdownColors::pie_dark());
+        assert_eq!(dark.colors.syntax, SyntaxColors::pie_dark());
+    }
 }

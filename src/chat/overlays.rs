@@ -25,67 +25,118 @@ impl ChatView {
         let in_text = self
             .slash_typed(cx)
             .is_some_and(|(range, _)| range.start > 0);
-        let rows = matches.iter().enumerate().map(|(position, &index)| {
+        let show_groups = self
+            .slash_typed(cx)
+            .is_some_and(|(range, _)| range.start == 0 && range.len() == 1);
+        // Group consecutive matches by canonical section (`Commands` -> `Prompt Templates` -> `Skills`).
+        let mut group_counts = [0usize; 3];
+        if show_groups {
+            for &idx in matches {
+                let g = self.slash_commands[idx].source.group_order() as usize;
+                if g < group_counts.len() {
+                    group_counts[g] += 1;
+                }
+            }
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_group: Option<u8> = None;
+        for (position, &index) in matches.iter().enumerate() {
             let command = &self.slash_commands[index];
-            let active = position == highlighted;
-            h_flex()
-                .id(("slash-command", index))
-                .h(ui_px(30., cx))
-                .px(px(10.))
-                .gap(px(8.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .when(active, |this| this.bg(colors.element_active))
-                .hover(|style| style.bg(colors.element_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.accept_slash(index, true, window, cx)
-                }))
-                .child(
+            let group = command.source.group_order();
+            if show_groups && last_group != Some(group) {
+                if last_group.is_some() {
+                    rows.push(
+                        div()
+                            .h(px(1.))
+                            .mx(px(8.))
+                            .my(px(4.))
+                            .bg(colors.border_variant)
+                            .into_any_element(),
+                    );
+                }
+                last_group = Some(group);
+                let count = group_counts.get(group as usize).copied().unwrap_or(0);
+                rows.push(
                     h_flex()
-                        .flex_none()
-                        .gap(px(4.))
+                        .px(px(10.))
+                        .pt(px(if position == 0 { 2. } else { 4. }))
+                        .pb(px(2.))
+                        .gap(px(6.))
                         .child(
-                            Label::new(format!("/{}", command.name))
-                                .size(LabelSize::Small)
-                                .weight(FontWeight::MEDIUM),
+                            Label::new(command.source.group_title())
+                                .size(LabelSize::XSmall)
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Placeholder),
                         )
-                        .when_some(command.arguments.clone(), |this, arguments| {
-                            this.child(
-                                Label::new(arguments.hint)
+                        .child(div().flex_1())
+                        .child(
+                            Label::new(count.to_string())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let active = position == highlighted;
+            rows.push(
+                h_flex()
+                    .id(("slash-command", index))
+                    .h(ui_px(30., cx))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(active, |this| this.bg(colors.element_active))
+                    .hover(|style| style.bg(colors.element_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_slash(index, true, window, cx)
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .child(
+                                Label::new(format!("/{}", command.name))
                                     .size(LabelSize::Small)
-                                    .color(Color::Placeholder),
+                                    .weight(FontWeight::MEDIUM),
                             )
-                        }),
-                )
-                .child(
-                    div().flex_1().min_w(px(0.)).child(
-                        Label::new(command.description.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
-                )
-                .when_some(command.keys, |this, keys| this.child(KeyHint::new(keys)))
-                .child(
-                    Label::new(command.source.label())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Placeholder),
-                )
-        });
+                            .when_some(command.arguments.clone(), |this, arguments| {
+                                this.child(
+                                    Label::new(arguments.hint)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.)).child(
+                            Label::new(command.description.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                    .when_some(command.keys, |this, keys| this.child(KeyHint::new(keys)))
+                    .child(
+                        Label::new(command.source.label())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Placeholder),
+                    )
+                    .into_any_element(),
+            );
+        }
 
-        v_flex()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_full()
-            .mb(px(6.))
-            .occlude()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .overflow_hidden()
+        gpuicn::theme::primitives::surface::popover(
+            v_flex()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_full()
+                .mb(px(6.))
+                .occlude()
+                .overflow_hidden(),
+            cx.ui_theme(),
+        )
             .child(
                 div()
                     .id("slash-commands")
@@ -148,10 +199,15 @@ impl ChatView {
             let rows = matches.iter().enumerate().filter_map(|(position, &index)| {
                 let entry = entries.get(index)?;
                 let active = position == highlighted;
-                let icon = if entry.is_dir {
-                    IconName::Folder
+                let row_icon: AnyElement = if entry.is_dir {
+                    Icon::new(IconName::Folder)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted)
+                        .into_any_element()
                 } else {
-                    IconName::File
+                    FileTypeIcon::from_path(&entry.path)
+                        .size(IconSize::XSmall)
+                        .into_any_element()
                 };
                 Some(
                     h_flex()
@@ -164,7 +220,7 @@ impl ChatView {
                         .when(active, |this| this.bg(colors.element_active))
                         .hover(|style| style.bg(colors.element_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.accept_mention(index, cx)))
-                        .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                        .child(row_icon)
                         .child(
                             div().flex_none().child(
                                 Label::new(entry.name.clone())
@@ -194,19 +250,17 @@ impl ChatView {
                 .into_any_element()
         };
 
-        v_flex()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_full()
-            .mb(px(6.))
-            .occlude()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .overflow_hidden()
+        gpuicn::theme::primitives::surface::popover(
+            v_flex()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_full()
+                .mb(px(6.))
+                .occlude()
+                .overflow_hidden(),
+            cx.ui_theme(),
+        )
             .child(body)
             .child(
                 h_flex()
@@ -378,18 +432,16 @@ impl ChatView {
                 }),
             )
             .child(
-                v_flex()
-                    .key_context(TREE_CONTEXT)
-                    .track_focus(&view.focus)
-                    .w(px(760.))
-                    .max_w(relative(0.92))
-                    .h(relative(0.82))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.elevated_surface_background)
-                    .shadow_lg()
-                    .overflow_hidden()
+                gpuicn::theme::primitives::surface::modal(
+                    v_flex()
+                        .key_context(TREE_CONTEXT)
+                        .track_focus(&view.focus)
+                        .w(px(760.))
+                        .max_w(relative(0.92))
+                        .h(relative(0.82))
+                        .overflow_hidden(),
+                    cx.ui_theme(),
+                )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         h_flex()
@@ -704,7 +756,7 @@ impl ChatView {
                         div().absolute().top_0().left_0().child(
                             deferred(
                                 anchored()
-                                    .anchor(Corner::BottomLeft)
+                                    .anchor(Anchor::BottomLeft)
                                     .snap_to_window_with_margin(px(8.))
                                     .child(div().pb(px(6.)).child(popover)),
                             )
@@ -786,6 +838,120 @@ impl ChatView {
             .into_any_element(),
         );
 
+        // pi-rs context budget breakdown with multi-segment colored bar + hover highlight.
+        if let Some(budget) = &stats.context_budget {
+            let category_tint = |key: &str| -> Hsla {
+                match key {
+                    "systemPrompt" => colors.info,
+                    "systemTools" => colors.text_accent,
+                    "mcpTools" => colors.warning,
+                    "skills" => colors.success,
+                    "memoryFiles" => colors.error.opacity(0.8),
+                    "messages" => colors.text_accent.opacity(0.72),
+                    _ => colors.text_muted,
+                }
+            };
+            let denom = stats
+                .context_window
+                .unwrap_or(budget.estimated_tokens)
+                .max(budget.estimated_tokens)
+                .max(1) as f32;
+            let hovered = self.hovered_budget_category.as_deref();
+            let bar_segments = budget.categories.iter().enumerate().map(|(idx, cat)| {
+                let frac = (cat.tokens as f32 / denom).clamp(0.01, 1.0);
+                let tint = category_tint(&cat.key);
+                let dimmed = hovered.is_some_and(|h| h != cat.key);
+                let key_hover = cat.key.clone();
+                div()
+                    .id(("budget-seg", idx))
+                    .h_full()
+                    .w(gpui::relative(frac))
+                    .bg(if dimmed { tint.opacity(0.28) } else { tint })
+                    .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                        this.hovered_budget_category = if *is_hovered {
+                            Some(key_hover.clone())
+                        } else if this.hovered_budget_category.as_deref() == Some(key_hover.as_str())
+                        {
+                            None
+                        } else {
+                            this.hovered_budget_category.clone()
+                        };
+                        cx.notify();
+                    }))
+            });
+
+            let mut budget_rows: Vec<AnyElement> = vec![title(t!("chat-context-budget"))];
+            if !budget.categories.is_empty() {
+                budget_rows.push(
+                    h_flex()
+                        .w_full()
+                        .h(ui_px(8., cx))
+                        .gap(px(1.))
+                        .rounded(px(999.))
+                        .bg(colors.element_background)
+                        .overflow_hidden()
+                        .children(bar_segments)
+                        .into_any_element(),
+                );
+            }
+            for (idx, category) in budget.categories.iter().enumerate() {
+                let tint = category_tint(&category.key);
+                let active = hovered == Some(category.key.as_str());
+                let key_hover = category.key.clone();
+                budget_rows.push(
+                    h_flex()
+                        .id(("budget-row", idx))
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(4.))
+                        .mx(px(-4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .when(active, |this| this.bg(colors.element_hover))
+                        .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                            this.hovered_budget_category = if *is_hovered {
+                                Some(key_hover.clone())
+                            } else if this.hovered_budget_category.as_deref()
+                                == Some(key_hover.as_str())
+                            {
+                                None
+                            } else {
+                                this.hovered_budget_category.clone()
+                            };
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .child(div().size(ui_px(6., cx)).rounded(px(999.)).bg(tint))
+                                .child(
+                                    Label::new(category.label())
+                                        .size(LabelSize::Small)
+                                        .color(if active { Color::Default } else { Color::Muted }),
+                                ),
+                        )
+                        .child(
+                            Label::new(format_tokens(category.tokens))
+                                .size(LabelSize::Small)
+                                .color(if active { Color::Default } else { Color::Muted }),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if budget.reserve_tokens > 0 {
+                budget_rows.push(row(
+                    t!("chat-budget-reserve"),
+                    format_tokens(budget.reserve_tokens),
+                ));
+            }
+            if let Some(free) = budget.free_tokens {
+                budget_rows.push(row(t!("chat-budget-free"), format_tokens(free)));
+            }
+            if budget_rows.len() > 1 {
+                sections.push(section(budget_rows).into_any_element());
+            }
+        }
+
         // Prompt cache.
         let mut cache_rows = Vec::new();
         if let Some(fraction) = extra
@@ -845,12 +1011,15 @@ impl ChatView {
         }
 
         // The last answer written while the session is open.
-        if let Some(speed) = self.last_speed {
+        if let Some((speed_label, speed_detail)) = self
+            .last_speed
+            .and_then(|speed| Some((speed.label()?, speed.detail()?)))
+        {
             sections.push(
                 section(vec![
                     title(t!("chat-last-answer")),
-                    row(t!("chat-speed"), speed.label()),
-                    row(t!("chat-written"), speed.detail()),
+                    row(t!("chat-speed"), speed_label),
+                    row(t!("chat-written"), speed_detail),
                 ])
                 .into_any_element(),
             );
@@ -895,17 +1064,26 @@ impl ChatView {
             }
             body = body.child(section);
         }
+        body = body.child(divider()).child(
+            h_flex().w_full().justify_end().child(
+                Button::new("usage-open-session-info", t!("session-info-open-full"))
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Subtle)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_usage(cx);
+                        cx.emit(ChatEvent::OpenSessionInfo);
+                    })),
+            ),
+        );
 
-        v_flex()
-            .id("usage-popover")
-            .w(px(300.))
-            .p(px(14.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .occlude()
+        gpuicn::theme::primitives::surface::popover(
+            v_flex()
+                .id("usage-popover")
+                .w(px(300.))
+                .p(px(14.))
+                .occlude(),
+            cx.ui_theme(),
+        )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_usage(cx)))
             .child(body)
             .into_any_element()

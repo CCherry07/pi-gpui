@@ -309,6 +309,17 @@ chat-earlier-lines = { $count ->
 # 回答の速さ: "48 tok/s"、"1.2k tokens in 25.7 s"。
 chat-speed-rate = { $rate } tok/s
 chat-speed-detail = { $seconds } 秒で { $tokens } トークン
+chat-usage-card-title = 使用量
+chat-usage-card-input = 入力トークン
+chat-usage-card-output = 出力トークン
+chat-usage-card-cache-read = キャッシュ読取
+chat-usage-card-cache-hit = キャッシュヒット率
+chat-usage-card-total = 合計トークン
+chat-usage-card-ttft = 最初のトークンまで
+chat-usage-card-duration = 合計時間
+chat-usage-card-tps = トークン/秒
+chat-usage-card-ms = { $ms } ms
+chat-usage-card-seconds = { $seconds } 秒
 chat-copy-code = コードをコピー
 chat-copy-as-markdown = Markdown としてコピー
 chat-copy-message = メッセージをコピー

@@ -71,7 +71,7 @@ impl ChatView {
                 }
                 input.select_all_text(cx);
             });
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -80,7 +80,7 @@ impl ChatView {
         if self.find.take().is_some() {
             self.selection
                 .update(cx, |selection, cx| selection.set_find(None, cx));
-            window.focus(&self.composer.read(cx).focus_handle(cx));
+            window.focus(&self.composer.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -160,6 +160,8 @@ impl ChatView {
 
     /// Scrolls to `row` and picks its first (or last) match once drawn.
     fn find_go_to_row(&mut self, step: Step, row: usize, tried: usize, cx: &mut Context<Self>) {
+        self.ensure_row_unfolded(row);
+        let display_ix = self.display_index_for_row(row).unwrap_or(row);
         let Some(bar) = &mut self.find else {
             return;
         };
@@ -169,7 +171,7 @@ impl ChatView {
             tried,
             frames: 0,
         });
-        self.list_state.scroll_to_reveal_item(row);
+        self.list_state.scroll_to_reveal_item(display_ix);
         cx.notify();
     }
 
@@ -216,7 +218,8 @@ impl ChatView {
                     self.find_select(pick, cx);
                 } else if !bar.drawn.contains(&row) && frames < MAX_WAIT_FRAMES {
                     // Not laid out yet.
-                    self.list_state.scroll_to_reveal_item(row);
+                    let display_ix = self.display_index_for_row(row).unwrap_or(row);
+                    self.list_state.scroll_to_reveal_item(display_ix);
                     window.request_animation_frame();
                 } else {
                     // Drawn, but its matches are hidden (folded output): the next row.

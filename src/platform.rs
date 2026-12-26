@@ -1,51 +1,13 @@
-//! Platform pieces gpui 0.2.2 does not provide: AppKit calls on macOS, the
+//! Platform pieces gpui does not provide: AppKit calls on macOS, the
 //! freedesktop equivalents on Linux, and Win32 calls on Windows.
-
-// `objc` 0.2 macros probe a `cargo-clippy` feature that modern rustc flags.
-#![allow(unexpected_cfgs)]
 
 use gpui::Window;
 
 /// Starts dragging the window from our custom title bar.
 ///
 /// Call it on the first mouse move after a mouse down in the title bar, like
-/// Zed does. Newer gpui implements this in `Window::start_window_move` with
-/// `-[NSWindow performWindowDragWithEvent:]`; in 0.2.2 that method is a no-op
-/// on macOS, so we send the same message ourselves.
-#[cfg(target_os = "macos")]
-pub fn start_window_drag(window: &Window) {
-    use objc::runtime::Object;
-    use objc::{class, msg_send, sel, sel_impl};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    // `Window` also has an inherent `window_handle()`; ask the raw-window-handle trait.
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-        return;
-    };
-    let view = appkit.ns_view.as_ptr() as *mut Object;
-
-    // SAFETY: `view` is gpui's live NSView for this window (we are inside one of
-    // its event handlers, on the main thread). All messages are standard AppKit
-    // API, and null results are checked before use.
-    unsafe {
-        let ns_window: *mut Object = msg_send![view, window];
-        if ns_window.is_null() {
-            return;
-        }
-        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
-        let event: *mut Object = msg_send![app, currentEvent];
-        if event.is_null() {
-            return;
-        }
-        let _: () = msg_send![ns_window, performWindowDragWithEvent: event];
-    }
-}
-
-/// Linux: ask the compositor to move the window.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// Zed does.
+#[cfg(not(target_os = "windows"))]
 pub fn start_window_drag(window: &Window) {
     window.start_window_move();
 }
@@ -63,8 +25,8 @@ pub fn start_window_drag(_window: &Window) {}
 pub fn set_app_appearance(dark: bool) {
     use std::ffi::CString;
 
-    use objc::runtime::Object;
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
 
     let name = if dark {
         "NSAppearanceNameDarkAqua"
@@ -77,12 +39,12 @@ pub fn set_app_appearance(dark: bool) {
     // SAFETY: called on the main thread after AppKit finished launching; all
     // messages are standard AppKit API and null results are checked.
     unsafe {
-        let name: *mut Object = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
-        let appearance: *mut Object = msg_send![class!(NSAppearance), appearanceNamed: name];
+        let name: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+        let appearance: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: name];
         if appearance.is_null() {
             return;
         }
-        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let _: () = msg_send![app, setAppearance: appearance];
     }
 }
@@ -96,31 +58,31 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
 
-    use objc::runtime::{NO, Object};
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
 
     let path_c = CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
     // SAFETY: standard Foundation calls on the main thread; the out-pointers
     // are valid for the duration of the call and results are checked.
     unsafe {
-        let string: *mut Object =
+        let string: *mut AnyObject =
             msg_send![class!(NSString), stringWithUTF8String: path_c.as_ptr()];
-        let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: string];
-        let manager: *mut Object = msg_send![class!(NSFileManager), defaultManager];
-        let mut error: *mut Object = std::ptr::null_mut();
-        let ok: objc::runtime::BOOL = msg_send![
+        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: string];
+        let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let ok: Bool = msg_send![
             manager,
-            trashItemAtURL: url
-            resultingItemURL: std::ptr::null_mut::<*mut Object>()
+            trashItemAtURL: url,
+            resultingItemURL: std::ptr::null_mut::<*mut AnyObject>(),
             error: &mut error
         ];
-        if ok != NO {
+        if ok.as_bool() {
             return Ok(());
         }
         if error.is_null() {
             return Err(t!("trash-failed"));
         }
-        let description: *mut Object = msg_send![error, localizedDescription];
+        let description: *mut AnyObject = msg_send![error, localizedDescription];
         let utf8: *const std::os::raw::c_char = msg_send![description, UTF8String];
         Err(std::ffi::CStr::from_ptr(utf8)
             .to_string_lossy()
@@ -370,8 +332,8 @@ pub fn write_clipboard(cx: &mut gpui::App, text: String) {
 pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
     use std::ffi::{CStr, CString};
 
-    use objc::runtime::{Class, Object, YES};
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{class, msg_send};
 
     let Ok(key) = CString::new("NSPasteboardURLReadingFileURLsOnlyKey") else {
         return Vec::new();
@@ -380,25 +342,25 @@ pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
     // SAFETY: standard AppKit/Foundation calls on the main thread; every
     // returned object is checked for null before use.
     unsafe {
-        let pasteboard: *mut Object = msg_send![class!(NSPasteboard), generalPasteboard];
+        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
         if pasteboard.is_null() {
             return paths;
         }
-        let url_class: *const Class = class!(NSURL);
-        let classes: *mut Object = msg_send![class!(NSArray), arrayWithObject: url_class];
-        let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: key.as_ptr()];
-        let yes: *mut Object = msg_send![class!(NSNumber), numberWithBool: YES];
-        let options: *mut Object =
-            msg_send![class!(NSDictionary), dictionaryWithObject: yes forKey: key];
-        let urls: *mut Object =
-            msg_send![pasteboard, readObjectsForClasses: classes options: options];
+        let url_class: *const AnyClass = class!(NSURL);
+        let classes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: url_class];
+        let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: key.as_ptr()];
+        let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
+        let options: *mut AnyObject =
+            msg_send![class!(NSDictionary), dictionaryWithObject: yes, forKey: key];
+        let urls: *mut AnyObject =
+            msg_send![pasteboard, readObjectsForClasses: classes, options: options];
         if urls.is_null() {
             return paths;
         }
         let count: usize = msg_send![urls, count];
         for index in 0..count {
-            let url: *mut Object = msg_send![urls, objectAtIndex: index];
-            let path: *mut Object = msg_send![url, path];
+            let url: *mut AnyObject = msg_send![urls, objectAtIndex: index];
+            let path: *mut AnyObject = msg_send![url, path];
             if path.is_null() {
                 continue;
             }
@@ -791,13 +753,13 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
     use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString};
 
-    use block::ConcreteBlock;
+    use block2::RcBlock;
     use futures::channel::oneshot;
-    use objc::runtime::{NO, Object, YES};
-    use objc::{class, msg_send, sel, sel_impl};
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
 
     thread_local! {
-        static PANEL: Cell<*mut Object> = const { Cell::new(std::ptr::null_mut()) };
+        static PANEL: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
     }
     const MODAL_RESPONSE_OK: isize = 1;
 
@@ -813,37 +775,37 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
             if panel.is_null() {
                 return Err("NSOpenPanel is unavailable".to_string());
             }
-            let _: *mut Object = msg_send![panel, retain];
+            let _: *mut AnyObject = msg_send![panel, retain];
             PANEL.with(|cell| cell.set(panel));
         }
-        let visible: objc::runtime::BOOL = msg_send![panel, isVisible];
-        if visible != NO {
+        let visible: Bool = msg_send![panel, isVisible];
+        if visible.as_bool() {
             // Already asking; bring it forward instead of starting a second prompt.
-            let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<Object>()];
+            let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
             return Ok(None);
         }
-        let _: () = msg_send![panel, setCanChooseDirectories: YES];
-        let _: () = msg_send![panel, setCanChooseFiles: NO];
-        let _: () = msg_send![panel, setAllowsMultipleSelection: YES];
-        let _: () = msg_send![panel, setCanCreateDirectories: YES];
-        let _: () = msg_send![panel, setResolvesAliases: NO];
-        let prompt: *mut Object =
+        let _: () = msg_send![panel, setCanChooseDirectories: Bool::YES];
+        let _: () = msg_send![panel, setCanChooseFiles: Bool::NO];
+        let _: () = msg_send![panel, setAllowsMultipleSelection: Bool::YES];
+        let _: () = msg_send![panel, setCanCreateDirectories: Bool::YES];
+        let _: () = msg_send![panel, setResolvesAliases: Bool::NO];
+        let prompt: *mut AnyObject =
             msg_send![class!(NSString), stringWithUTF8String: prompt.as_ptr()];
         let _: () = msg_send![panel, setPrompt: prompt];
 
         let done_tx = RefCell::new(Some(done_tx));
-        let block = ConcreteBlock::new(move |response: isize| {
+        let block = RcBlock::new(move |response: isize| {
             let mut paths = Vec::new();
             if response == MODAL_RESPONSE_OK {
-                let urls: *mut Object = msg_send![panel, URLs];
+                let urls: *mut AnyObject = msg_send![panel, URLs];
                 let count: usize = if urls.is_null() {
                     0
                 } else {
                     msg_send![urls, count]
                 };
                 for index in 0..count {
-                    let url: *mut Object = msg_send![urls, objectAtIndex: index];
-                    let path: *mut Object = msg_send![url, path];
+                    let url: *mut AnyObject = msg_send![urls, objectAtIndex: index];
+                    let path: *mut AnyObject = msg_send![url, path];
                     if path.is_null() {
                         continue;
                     }
@@ -859,7 +821,6 @@ pub async fn pick_folders(prompt: String) -> Result<Option<Vec<std::path::PathBu
                 let _ = done_tx.send((response == MODAL_RESPONSE_OK).then_some(paths));
             }
         });
-        let block = block.copy();
         let _: () = msg_send![panel, beginWithCompletionHandler: &*block];
     }
     Ok(done_rx.await.unwrap_or(None))

@@ -112,7 +112,7 @@ impl HubView {
                 .viewed_project(cx)
                 .is_some_and(|project| remote_path::host(&project) == Some(host));
             if in_view {
-                self.refresh_visible_panels(cx);
+                self.refresh_visible_inspector(cx);
             }
         }
         cx.notify();

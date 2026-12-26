@@ -133,11 +133,22 @@ impl LoadingLabel {
         self.label = self.label.color(color);
         self
     }
+
+    pub fn truncate(mut self) -> Self {
+        self.label = self.label.truncate();
+        self
+    }
 }
 
 impl RenderOnce for LoadingLabel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let opacity = pulsating_between(0.45, 1.)(phase(PULSE_PERIOD));
-        div().opacity(opacity).child(self.label)
+        let truncate = self.label.truncate;
+        div()
+            .when(truncate, |this| {
+                this.w_full().min_w(px(0.)).overflow_hidden()
+            })
+            .opacity(opacity)
+            .child(self.label)
     }
 }

@@ -101,27 +101,23 @@ impl Focusable for PromptOverlay {
 
 impl Render for PromptOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-
         // A block container, as in gpui's own fallback: in a flex column
         // the card is sized before its text wraps, so the wrapped lines push
         // the buttons out past its bottom edge.
-        let card = div()
-            .key_context(PROMPT_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
-            .w_full()
-            .max_w(MAX_WIDTH)
-            .p(px(16.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .cursor_default()
+        let card = gpuicn::theme::primitives::surface::modal(
+            div()
+                .key_context(PROMPT_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(Self::confirm))
+                .on_action(cx.listener(Self::cancel))
+                .on_action(cx.listener(Self::select_next))
+                .on_action(cx.listener(Self::select_previous))
+                .w_full()
+                .max_w(MAX_WIDTH)
+                .p(px(16.))
+                .cursor_default(),
+            cx.ui_theme(),
+        )
             .child(
                 div()
                     .mb(px(12.))

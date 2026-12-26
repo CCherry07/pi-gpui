@@ -95,7 +95,13 @@ pub fn check_sha256(file: &Path, sha256: &str) -> Result<(), String> {
         }
         hasher.update(&buffer[..read]);
     }
-    if format!("{:x}", hasher.finalize()) != sha256 {
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    if hex != sha256 {
         return Err(t!("update-download-changed"));
     }
     Ok(())

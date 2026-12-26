@@ -30,15 +30,6 @@ const NAME_ID: &str = "language-name";
 const BUILT_IN: &[(&str, &str)] = &[
     ("en", include_str!("../assets/languages/en.ftl")),
     ("zh-CN", include_str!("../assets/languages/zh-CN.ftl")),
-    ("uk", include_str!("../assets/languages/uk.ftl")),
-    ("be", include_str!("../assets/languages/be.ftl")),
-    ("pl", include_str!("../assets/languages/pl.ftl")),
-    ("ru", include_str!("../assets/languages/ru.ftl")),
-    ("de", include_str!("../assets/languages/de.ftl")),
-    ("es", include_str!("../assets/languages/es.ftl")),
-    ("fr", include_str!("../assets/languages/fr.ftl")),
-    ("pt-BR", include_str!("../assets/languages/pt-BR.ftl")),
-    ("ja", include_str!("../assets/languages/ja.ftl")),
 ];
 
 type Bundle = FluentBundle<FluentResource>;
@@ -379,7 +370,7 @@ pub fn create_language_file(directory: &Path) -> Result<(PathBuf, String), Strin
 }
 
 const NEW_LANGUAGE_HEADER: &str = "\
-# A language for Pi GPUI. Translate the text after each \"=\"; the app shows
+# A language for Pi Code. Translate the text after each \"=\"; the app shows
 # an edit as soon as this file is saved.
 #
 # Name the file after the code of the language: de.ftl, pt-BR.ftl. The code
@@ -489,22 +480,7 @@ mod tests {
             .into_iter()
             .map(|language| language.name)
             .collect();
-        assert_eq!(
-            listed,
-            [
-                "English",
-                "简体中文",
-                "Українська",
-                "Беларуская",
-                "Polski",
-                "Русский",
-                "Deutsch",
-                "Español",
-                "Français",
-                "Português (Brasil)",
-                "日本語"
-            ]
-        );
+        assert_eq!(listed, ["English", "简体中文"]);
     }
 
     #[test]
@@ -573,7 +549,9 @@ mod tests {
 
     #[test]
     fn belarusian_picks_its_plural_forms() {
-        let (catalog, problems) = Catalog::build("be", None);
+        let source = "log-lines = { $count ->\n    [one] { $count } радок\n    [few] { $count } радкі\n   *[many] { $count } радкоў\n}\n";
+        let directory = folder("be-plural", &[("be.ftl", source)]);
+        let (catalog, problems) = Catalog::build("be", Some(&directory));
         assert_eq!(problems, Vec::<String>::new());
         let lines = |count: usize| {
             let mut args = Args::new();
@@ -584,11 +562,14 @@ mod tests {
         assert_eq!(lines(3), "3 радкі");
         assert_eq!(lines(5), "5 радкоў");
         assert_eq!(lines(21), "21 радок");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
     fn german_picks_its_plural_forms() {
-        let (catalog, problems) = Catalog::build("de", None);
+        let source = "log-lines = { $count ->\n    [one] { $count } Zeile\n   *[other] { $count } Zeilen\n}\n";
+        let directory = folder("de-plural", &[("de.ftl", source)]);
+        let (catalog, problems) = Catalog::build("de", Some(&directory));
         assert_eq!(problems, Vec::<String>::new());
         let lines = |count: usize| {
             let mut args = Args::new();
@@ -598,6 +579,7 @@ mod tests {
         assert_eq!(lines(1), "1 Zeile");
         assert_eq!(lines(3), "3 Zeilen");
         assert_eq!(lines(21), "21 Zeilen");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

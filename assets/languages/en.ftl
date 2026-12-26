@@ -1,4 +1,4 @@
-# Pi GPUI in English. This is the source catalog: every other language is a
+# Pi Code in English. This is the source catalog: every other language is a
 # file like this one with the same ids, and a text that a language does not
 # have is shown from here.
 #
@@ -20,14 +20,14 @@ language-name = English
 
 ## The menu bar
 
-menu-about = About Pi GPUI
+menu-about = About Pi Code
 menu-check-for-updates = Check for Updates…
 menu-settings = Settings…
 menu-services = Services
-menu-hide = Hide Pi GPUI
+menu-hide = Hide Pi Code
 menu-hide-others = Hide Others
 menu-show-all = Show All
-menu-quit = Quit Pi GPUI
+menu-quit = Quit Pi Code
 menu-file = File
 menu-new-session = New Session
 menu-close-session = Close Session
@@ -76,7 +76,7 @@ titlebar-left-panel = Left panel
 titlebar-right-panel = Right panel
 titlebar-downloading = Downloading { $version }
 titlebar-restart-to-update = Restart to update
-titlebar-downloaded = Pi GPUI { $version } is downloaded
+titlebar-downloaded = Pi Code { $version } is downloaded
 titlebar-dismiss = Dismiss
 titlebar-minimize = Minimize
 titlebar-restore = Restore
@@ -114,7 +114,7 @@ hub-move-to-the-left = Move to the left
 hub-move-to-the-right = Move to the right
 hub-hide-panel = Hide panel
 hub-check-for-updates = Check for Updates
-hub-about = About Pi GPUI
+hub-about = About Pi Code
 hub-quit = Quit
 hub-reload-project = Reload the sessions of this project
 hub-remove-while-running = Work is running: stop it first
@@ -155,11 +155,11 @@ hub-close-all-question = { $count ->
 
 ## Notices and questions of the window
 
-hub-up-to-date = Pi GPUI { $version } is up to date.
-hub-update-ready = Pi GPUI { $version } is ready: use "Restart to update" in the title bar.
-hub-update-available = Pi GPUI { $version } is available: click it at the bottom of the left panel to see the changes and download it.
+hub-up-to-date = Pi Code { $version } is up to date.
+hub-update-ready = Pi Code { $version } is ready: use "Restart to update" in the title bar.
+hub-update-available = Pi Code { $version } is available: click it at the bottom of the left panel to see the changes and download it.
 hub-update-failed = Update failed: { $error }
-hub-updated = Updated to Pi GPUI { $version } (from { $previous }).
+hub-updated = Updated to Pi Code { $version } (from { $previous }).
 hub-restart-question = pi is still working. Restart anyway?
 hub-restart-about = Running work stops; the sessions themselves are saved.
 hub-restart = Restart
@@ -194,11 +194,11 @@ setup-chip-did-not-start = pi did not start
 setup-chip-update-needed = pi { $version } · update needed
 setup-chip-not-supported = pi { $version } · not supported yet
 setup-install-title = Install pi to get started
-setup-install-about = Pi GPUI is a window for the pi coding agent. Install pi once; your models, extensions and sessions are shared with the terminal.
+setup-install-about = Pi Code is a window for the pi coding agent. Install pi once; your models, extensions and sessions are shared with the terminal.
 setup-update-title = Update pi
 setup-update-about = pi { $version } is installed. This app needs pi { $needed } or newer.
 setup-newer-title = pi { $major }.{ $minor } is newer than this app
-setup-newer-about = This version of Pi GPUI supports pi { $major }.x. A newer app version may support pi { $installed }.
+setup-newer-about = This version of Pi Code supports pi { $major }.x. A newer app version may support pi { $installed }.
 setup-failed-title = Could not start pi
 setup-failed-about = pi was found, but `pi --version` did not answer.
 setup-copy = Copy
@@ -324,6 +324,17 @@ chat-earlier-lines = { $count ->
 # How fast an answer was written: "48 tok/s", "1.2k tokens in 25.7 s".
 chat-speed-rate = { $rate } tok/s
 chat-speed-detail = { $tokens } tokens in { $seconds } s
+chat-usage-card-title = Usage
+chat-usage-card-input = Input Tokens
+chat-usage-card-output = Output Tokens
+chat-usage-card-cache-read = Cache Read
+chat-usage-card-cache-hit = Cache Hit Rate
+chat-usage-card-total = Total Tokens
+chat-usage-card-ttft = Time to First Token
+chat-usage-card-duration = Total Duration
+chat-usage-card-tps = Tokens/s
+chat-usage-card-ms = { $ms } ms
+chat-usage-card-seconds = { $seconds } s
 chat-copy-code = Copy Code
 chat-copy-as-markdown = Copy as Markdown
 chat-copy-message = Copy message
@@ -374,6 +385,15 @@ chat-unknown-for-this-model = Unknown for this model
 chat-compacts-automatically-at = Compacts automatically at { $percent }%
 chat-automatic-compaction-is-off = Automatic compaction is off
 chat-context-window = Context window
+chat-context-budget = Context budget
+chat-budget-system-prompt = System prompt
+chat-budget-system-tools = Built-in tools
+chat-budget-mcp-tools = MCP tools
+chat-budget-skills = Skills
+chat-budget-memory-files = Memory files
+chat-budget-messages = Messages
+chat-budget-reserve = Compaction reserve
+chat-budget-free = Free space
 chat-last-turn = Last turn
 chat-cache-share = { $percent }% cached
 chat-expires-in = Expires in
@@ -736,9 +756,9 @@ login-logout-failed = pi auth logout failed
 
 piup-not-tested-chip = pi { $version } · not tested yet
 piup-not-tested-tooltip = This app was tested with pi up to { $major }.{ $minor }.x. It should work; check for app updates.
-piup-works = Works with this version of Pi GPUI.
+piup-works = Works with this version of Pi Code.
 piup-not-tested = Not tested with this app yet (tested up to { $major }.{ $minor }.x). It should work; if something breaks, check for app updates.
-piup-too-new = This app supports pi { $major }.x. Update Pi GPUI first, or wait for a version that supports pi { $latest }.
+piup-too-new = This app supports pi { $major }.x. Update Pi Code first, or wait for a version that supports pi { $latest }.
 piup-title = pi update
 piup-update-pi = Update pi
 piup-updating-pi-to = Updating pi to { $latest }
@@ -768,8 +788,8 @@ piup-updating-extensions = { $count ->
    *[other] Updating { $count } extensions
 }
 
-appup-available = Pi GPUI { $version } is available
-appup-title = Pi GPUI update
+appup-available = Pi Code { $version } is available
+appup-title = Pi Code update
 appup-about = It downloads in the background. When it is ready, "Restart to update" appears in the title bar.
 appup-download = Download
 appup-see-changes = See the changes
@@ -806,19 +826,19 @@ update-rate-limited = GitHub limits update checks from this network for now. The
 update-github-did-not-answer = GitHub did not answer: { $error }
 update-no-home = no home directory
 update-no-app-inside = the download has no app inside
-update-wrong-app = the download is not Pi GPUI { $version } ({ $identifier } { $found })
+update-wrong-app = the download is not Pi Code { $version } ({ $identifier } { $found })
 update-cannot-write-move = could not write next to the app in { $folder } ({ $error }); move the app to a folder you can write to
 update-app-does-not-run = the download has no working app: { $error }
-update-wrong-version = the download is not Pi GPUI { $version } ({ $found })
+update-wrong-version = the download is not Pi Code { $version } ({ $found })
 update-cannot-write = could not write next to the app in { $folder } ({ $error })
 update-could-not-replace = could not replace the app: { $error }
 update-could-not-install = could not install the update: { $error }
 update-app-has-no-name = the app has no name
 update-missing-key = the download has no { $key }
-update-not-signed-by-developer = the update is not signed by the developer of Pi GPUI, so it was not installed and this version stays ({ $error })
-update-not-signed = Pi GPUI { $version } has no signature, so it was not installed and this version stays. A new release gets its signature when all of its builds are done.
-update-signature-not-valid = the signature of Pi GPUI { $version } is not valid, so it was not installed and this version stays
-update-signature-other-version = the signature of Pi GPUI { $version } is for version { $found }, so it was not installed and this version stays
+update-not-signed-by-developer = the update is not signed by the developer of Pi Code, so it was not installed and this version stays ({ $error })
+update-not-signed = Pi Code { $version } has no signature, so it was not installed and this version stays. A new release gets its signature when all of its builds are done.
+update-signature-not-valid = the signature of Pi Code { $version } is not valid, so it was not installed and this version stays
+update-signature-other-version = the signature of Pi Code { $version } is for version { $found }, so it was not installed and this version stays
 update-signature-other-file = the signature of the update does not cover { $file }, so it was not installed and this version stays
 update-download-changed = the download is not the file that was signed, so it was not installed and this version stays
 
@@ -959,3 +979,430 @@ machine-pi-gone = pi stopped while there was no connection, for example because 
 machine-pi-taken = This session was opened in another window or on another computer.
 machine-wrong-project = This project is on a machine that no setup names any more.
 pi-not-found-there = pi was not found on { $host }. Install it there, or set its path in Settings.
+
+
+## Permissions, project trust, queues and background attention
+
+perm-mode-plan = Plan (Read-only)
+perm-mode-plan-short = Plan
+perm-mode-plan-desc = Explore and plan only; no file writes or mutating commands.
+perm-mode-dont-ask = Don't Ask (Strict)
+perm-mode-dont-ask-short = Strict
+perm-mode-dont-ask-desc = Deny tools that would require approval without prompting.
+perm-mode-default = Ask Before Running
+perm-mode-default-short = Ask
+perm-mode-default-desc = Prompt for approval on edits, writes, and shell commands.
+perm-mode-accept-edits = Accept Edits
+perm-mode-accept-edits-short = Accept Edits
+perm-mode-accept-edits-desc = Auto-approve file edits; still prompt for shell commands.
+perm-mode-auto = Auto
+perm-mode-auto-short = Auto
+perm-mode-auto-desc = Approve routine tools automatically; ask on risky actions.
+perm-mode-bypass = Bypass All Checks
+perm-mode-bypass-short = Bypass
+perm-mode-bypass-desc = Run all tools without interactive approval prompts.
+perm-popover-title = Permission Mode
+perm-popover-subtitle = Ordered from read-only to full local autonomy
+perm-mode-tooltip = Permission mode: { $mode }
+perm-banner-queue = { $current } of { $total }
+perm-risk-high = High risk
+perm-risk-review = Review
+perm-risk-low = Low risk
+perm-subagent-badge = Subagent
+perm-destructive-alert = Destructive command:
+perm-details-show = Details
+perm-details-hide = Hide details
+perm-allow-once = Allow Once
+perm-allow-session = Allow Session
+perm-allow-always = Always Allow
+perm-allow-always-rule = Always ({ $rule })
+perm-reject = Reject
+perm-reason-toggle = Reason…
+perm-reason-placeholder = Optional reason for rejecting…
+perm-send-denial = Send Denial
+
+trust-banner-title = This project can change how Pi behaves
+trust-banner-body = { $path } contains project resources (settings, extensions, skills, prompts, themes, or system prompts). Pi will not load them unless you trust this project.
+trust-and-remember = Trust & Remember
+trust-this-session = Trust for This Session
+trust-dont-trust = Don't Trust
+trust-parent-folder = Trust Parent Folder
+trust-untrusted-notice = Project resources are not trusted, so Pi is running without them.
+trust-button = Trust…
+
+chat-pause = Pause
+chat-pausing = Pausing…
+chat-pause-tooltip = Pause cleanly after the current step (Esc to stop immediately)
+chat-pausing-force-stop-tooltip = Pausing after current step — click again to stop immediately
+chat-resume = Resume
+chat-continue = Continue
+chat-follow-up = Queue
+chat-paused-title = Paused
+chat-stopped-title = Stopped before finishing
+chat-queue-header = { $count ->
+    [one] 1 queued message
+   *[other] { $count } queued messages
+}
+chat-queue-steer-badge = Steer
+chat-queue-followup-badge = Follow-up
+chat-queue-clear = Clear all
+chat-queue-edit = Edit
+chat-queue-steer-now = Steer now
+chat-plan-ready = Plan ready
+chat-plan-keep-planning = Keep Planning
+chat-plan-execute-auto = Execute (Auto)
+chat-plan-execute-accept-edits = Execute (Accept Edits)
+chat-plan-execute-prompt = Proceed and execute the plan.
+chat-post-turn-files = { $count ->
+    [one] 1 file updated
+   *[other] { $count } files updated
+}
+chat-post-turn-review = Review Changes
+
+titlebar-need-you = { $count } need you
+titlebar-need-you-tooltip = Jump to the next session waiting for you
+titlebar-approval-waiting = { $count ->
+    [one] 1 approval waiting
+   *[other] { $count } approvals waiting
+}
+
+
+## Pie transcript: thoughts, codemode and completed-turn folding
+
+chat-thought-label = Thought
+chat-thought-steps = { $count } steps
+chat-codemode-label = Code
+chat-codemode-lines = { $count ->
+    [one] 1 line
+   *[other] { $count } lines
+}
+chat-group-worked = { $count ->
+    [one] Worked · 1 step
+   *[other] Worked · { $count } steps
+}
+chat-group-scripts = Ran { $count } scripts
+chat-group-tools = { $count } tool calls
+chat-group-failed = { $count } failed
+chat-turn-worked-for = Worked for { $duration }
+chat-turn-thought-for = Thought for { $duration }
+chat-turn-worked-fallback = Thought & worked
+narrator-dur-s = { $secs }s
+narrator-dur-m = { $mins }m
+narrator-dur-ms = { $mins }m { $secs }s
+narrator-dur-h = { $hours }h
+narrator-dur-hm = { $hours }h { $mins }m
+narrator-thinking = Thinking…
+narrator-working = Working…
+narrator-completed = { $count } completed
+narrator-more = +{ $count } more
+narrator-live-reading = Reading { $target }
+narrator-live-reading-file = Reading file…
+narrator-live-creating = Creating { $target }
+narrator-live-creating-file = Creating file…
+narrator-live-editing = Editing { $target }
+narrator-live-editing-file = Editing file…
+narrator-live-running = Running { $target }
+narrator-live-running-cmd = Running command…
+narrator-live-searching = Searching "{ $target }"
+narrator-live-searching-code = Searching codebase…
+narrator-live-finding = Finding { $target }
+narrator-live-finding-files = Finding files…
+narrator-live-script = Running script · { $target }
+narrator-live-script-generic = Running script…
+narrator-edited-one = Edited { $first }
+narrator-edited-two = Edited { $first }, { $second }
+narrator-edited-many = Edited { $first } & { $rest } more
+narrator-read-one = Read { $first }
+narrator-read-two = Read { $first }, { $second }
+narrator-read-many = Read { $first } & { $rest } more
+narrator-ran-one = Ran { $first }
+narrator-ran-many = Ran { $first } & { $rest } more
+narrator-searched-one = Searched "{ $first }"
+narrator-searched-many = Searched "{ $first }" & { $rest } more
+narrator-facet-edit = { $count ->
+    [one] Edited 1 file
+   *[other] Edited { $count } files
+}
+narrator-facet-read = { $count ->
+    [one] Read 1 file
+   *[other] Read { $count } files
+}
+narrator-facet-command = { $count ->
+    [one] Ran 1 command
+   *[other] Ran { $count } commands
+}
+narrator-facet-search = { $count ->
+    [one] Searched 1 time
+   *[other] Searched { $count } times
+}
+narrator-facet-script = { $count ->
+    [one] Ran 1 script
+   *[other] Ran { $count } scripts
+}
+narrator-facet-tool = { $count ->
+    [one] 1 tool call
+   *[other] { $count } tool calls
+}
+
+
+## Phase 3: Diff review comments, git worktrees and integrated terminal
+
+changes-comment-placeholder = Add review comment…
+changes-comment-save = Add
+changes-comment-cancel = Cancel
+changes-comment-line-tooltip = Click to add a review comment on this line
+changes-send-comments = { $count ->
+    [one] Send 1 comment
+   *[other] Send { $count } comments
+}
+changes-clear-comments = Clear
+changes-review-prompt-header = Please address these review comments on the current changes:
+
+worktree-create-tooltip = Git worktrees
+worktree-title = Git Worktrees
+worktree-branch-placeholder = New branch name (e.g. feat/my-task)…
+worktree-create-button = Create
+worktree-cancel-button = Cancel
+worktree-open-button = Open
+worktree-remove-button = Remove
+worktree-main-badge = main
+worktree-created = Opened worktree { $branch }
+worktree-removed = Removed worktree
+worktree-none = No extra worktrees yet
+
+panel-terminal = Terminal
+menu-terminal = Terminal
+terminal-no-workspace = Open a project session to start a terminal
+terminal-clear = Clear terminal
+terminal-restart = Restart shell
+terminal-exited = Shell exited ({ $code })
+terminal-failed = Could not start shell: { $error }
+
+
+## Phase 1 Upgrade: Landing hero, context strip, unified tray and jump-to-latest
+
+chat-landing-headline = What should we build in { $project }?
+chat-jump-to-latest = Jump to latest
+chat-queue-remove = Remove from queue
+chat-recovery-title = Run interrupted
+chat-recovery-default-summary = Previous run stopped before finishing.
+chat-recovery-unresolved-tools = { $count ->
+    [one] 1 unresolved tool call from previous run
+   *[other] { $count } unresolved tool calls from previous run
+}
+chat-recovery-discard = Discard
+
+tray-show-secondary = Show
+tray-collapse-queued = Collapse queued items
+tray-collapsed-annotations = { $count ->
+    [one] 1 annotation
+   *[other] { $count } annotations
+}
+tray-collapsed-queued = { $count } queued
+tray-collapsed-post-turn = Files updated
+
+context-local-label = Local
+context-worktree-label = Worktree
+context-local-tooltip = Running directly in this repository. Click to isolate this session in a new Git worktree on first send.
+context-worktree-armed-tooltip = Armed: creates an isolated Git worktree when you send the first message. Click to switch back to Local.
+context-open-project = Open Project Folder…
+context-branches-header = Branches
+context-branch-tooltip = Current git branch: { $branch }
+context-branch-dirty-tooltip = Current git branch: { $branch } ({ $count } uncommitted)
+context-branch-dirty-count = { $count } changed
+context-new-worktree-chat = New Worktree Chat…
+context-branch-switch-failed = Could not switch to { $branch }: { $error }
+context-worktree-promote-failed = Could not create worktree: { $error }
+context-worktree-promoting = Creating isolated worktree…
+
+## Phase 2 Upgrade: Context chips, GitHub # refs, paste folding, slash groups and permission UX
+
+ctx-kind-quote = Quote
+ctx-kind-annotations = Annotations
+ctx-kind-github = GitHub
+ctx-kind-sidecar-linked = Linked Main
+ctx-kind-sidecar-conclusion = Sidecar
+ctx-remove = Remove
+ctx-copy = Copy
+ctx-expand-into-editor = Expand into editor
+
+gh-ref-loading = Loading GitHub PRs and issues…
+gh-ref-group-prs = Pull Requests
+gh-ref-group-issues = Issues
+
+paste-snippet-chip = Pasted text · { $count } lines
+paste-snippet-expand-hint = Click to expand ({ $count } lines)
+
+slash-group-commands = Commands
+slash-group-prompts = Prompt Templates
+slash-group-skills = Skills
+
+perm-rules-none = No custom permission rules configured
+perm-rules-count = { $count ->
+    [one] 1 custom permission rule active
+   *[other] { $count } custom permission rules active
+}
+perm-project-access = Project Access
+perm-project-access-explain = Controls whether local .pi/ settings, skills, and extensions in this repository are loaded.
+perm-access-full = Full Access
+perm-access-asked = Needs Trust
+perm-access-untrusted = Restricted
+perm-diff-more-lines = +{ $count } more lines
+
+composer-attach-tooltip = Attach files or images
+composer-attach-prompt = Attach files
+model-provider-all = All
+
+## Phase 3 Upgrade: Thinking modes, Codemode details, user bubbles, checkpoints, minimap & lightbox
+
+settings-thinking-display = Thinking blocks
+settings-thinking-display-about = How model reasoning is shown: hidden, collapsed summary, or expanded by default.
+settings-thinking-hidden = Hidden
+settings-thinking-summary = Summary
+settings-thinking-expanded = Expanded
+
+user-edit-tooltip = Edit and resend message
+user-edit-cancel = Cancel
+user-edit-send = Send
+user-resend-tooltip = Resend message
+user-msg-show-full = Show full message
+user-msg-show-less = Show less
+
+tool-diff-badge-tooltip = Click to review changes in Diff panel
+codemode-calls-badge = { $count ->
+    [one] 1 call
+   *[other] { $count } calls
+}
+codemode-show-all = Show all { $count } calls
+codemode-show-fewer = Show fewer calls
+codemode-drawer-script = Script
+codemode-drawer-output = Output & Console
+codemode-drawer-error = Script Error
+
+turn-modified-files = { $count ->
+    [one] Modified 1 file
+   *[other] Modified { $count } files
+}
+turn-files-review = Review
+
+checkpoint-restore-tooltip = Restore working tree to before this turn
+checkpoint-restore-title = Restore files to checkpoint?
+checkpoint-restore-body = This resets files in your working tree to the snapshot taken right before this turn. Your Git HEAD and commits are untouched.
+checkpoint-computing-diff = Checking modified files…
+checkpoint-no-changes = Working tree already matches this checkpoint.
+checkpoint-cancel = Cancel
+checkpoint-confirm = Restore Files
+checkpoint-restored = { $count ->
+    [one] Restored 1 file from checkpoint.
+   *[other] Restored { $count } files from checkpoint.
+}
+checkpoint-restore-failed = Could not restore checkpoint: { $error }
+
+lightbox-image = Image preview
+lightbox-open-external = Open externally
+lightbox-click-to-zoom = Click to inspect image
+
+## Phase 4 Upgrade: Rich Markdown alerts, code header copy feedback & universal annotations
+
+md-alert-note = Note
+md-alert-tip = Tip
+md-alert-important = Important
+md-alert-warning = Warning
+md-alert-caution = Caution
+md-code-label = code
+md-copied = Copied
+
+annot-source-transcript = Transcript
+annot-source-diff = Diff
+annot-source-terminal = Terminal
+annot-action-annotate = Annotate
+annot-action-sidecar = Ask Sidecar
+annot-action-quote = Quote
+annot-modal-title = Add Annotation
+annot-note-placeholder = Add your note or question about this excerpt…
+annot-send-main = Send to Main
+annot-add-to-pool = Add to Pool
+annot-pool-chip-label = { $count ->
+    [one] 1 annotation
+   *[other] { $count } annotations
+}
+annot-tray-header = { $count ->
+    [one] 1 pending annotation
+   *[other] { $count } pending annotations
+}
+annot-tray-insert = Insert into Composer
+terminal-annotate-tooltip = Annotate recent terminal output
+
+## Phase 5 Upgrade: Sidecar companion chat thread
+
+panel-sidecar = Sidecar
+menu-sidecar = Sidecar
+sidecar-linked = Linked
+sidecar-standalone = Standalone
+sidecar-linked-tooltip = Automatically carries the latest main-chat context into Sidecar prompts.
+sidecar-standalone-tooltip = Runs an independent Sidecar thread without main-chat context.
+sidecar-send-conclusion = Send to Main
+sidecar-send-conclusion-tooltip = Attach the latest Sidecar answer as a context chip in the main composer.
+sidecar-new-thread = New Sidecar thread
+sidecar-empty-hint = Ask Sidecar a side question without interrupting the main chat.
+sidecar-no-workspace = Open a project session to start Sidecar.
+
+## Tabs & Right Inspector Workbench Upgrade
+
+inspector-title = Inspector
+inspector-new-tab = New tab
+inspector-tab-actions = Tab actions
+inspector-close-tab = Close Tab
+inspector-close-others = Close Other Tabs
+inspector-close-right = Close Tabs to the Right
+inspector-close-all = Close All Tabs
+inspector-empty-title = No tabs open
+inspector-empty-about = Open Files, Changes, Terminal, Sidecar, or Session Info from + above or directly below.
+inspector-open-in-finder = Reveal in Finder
+inspector-copy-relative-path = Copy Relative Path
+inspector-copy-file-list = Copy Modified File List
+inspector-tab-session-info = Session Info
+inspector-tab-review = Review
+inspector-turn-review-scope = For Turn
+inspector-turn-review-show-all = Show all changes
+inspector-turn-review-empty = No uncommitted changes remain for this turn’s files.
+inspector-file-diff-scope = File Diff
+inspector-file-diff-empty = No uncommitted changes remain for this file.
+
+titlebar-history-back = Back
+titlebar-history-forward = Forward
+titlebar-back-to-session = Back to Session
+
+session-info-overview = Overview
+session-info-commands = Commands & Skills
+session-info-runtime = Runtime
+session-info-no-session = Open a project session to inspect its runtime state.
+session-info-model = Model
+session-info-thinking = Thinking
+session-info-permission = Permission Mode
+session-info-workspace = Workspace
+session-info-session-file = Session File
+session-info-ephemeral = Unsaved session
+session-info-context = Context Window
+session-info-tokens = Token Usage
+session-info-tokens-in = Input
+session-info-tokens-out = Output
+session-info-tokens-cache-read = Cache Read
+session-info-tokens-cache-write = Cache Write
+session-info-cost = Estimated Cost
+session-info-activity = Transcript Activity
+session-info-turns = Turns
+session-info-messages = Messages
+session-info-tool-calls = Tool Calls
+session-info-budget = Context Breakdown
+session-info-capabilities = Runtime Capabilities
+session-info-cap-supported = Supported
+session-info-cap-unavailable = Unavailable
+session-info-commands-empty = No slash commands or skills reported by pi yet.
+session-info-open-full = Session Info →
+
+
+
+
+
+

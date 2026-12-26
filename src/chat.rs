@@ -1,16 +1,31 @@
 //! One pi session: transcript, composer and its own `pi --mode rpc` process.
 
+pub mod annotations;
+mod checkpoint;
+mod codemode;
+mod composer;
+mod context_chips;
+mod context_strip;
 mod dialog;
 mod file_target;
 mod find;
+mod folding;
+pub(crate) mod github_ref;
 mod log_viewer;
 pub(crate) mod mention;
+mod minimap;
+mod narrator;
 mod overlays;
+mod permissions;
 mod plugin_form;
 mod plugin_prompt;
 mod plugin_view;
 mod remote;
+mod row_footer;
+mod row_tool;
+mod row_user;
 mod slash;
+mod tray;
 mod tree;
 mod usage;
 
@@ -23,7 +38,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
-    AnyElement, App, AsyncApp, Context, Corner, ElementId, Entity, EventEmitter, FocusHandle,
+    Anchor, AnyElement, App, AsyncApp, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, Global, KeyBinding, ListAlignment, ListState, MouseButton, Pixels,
     ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions, anchored,
     deferred, div, list, px,
@@ -49,7 +64,14 @@ actions!(
     chat,
     [
         Submit,
+        FollowUp,
         CancelRun,
+        PauseRun,
+        ForceAbort,
+        TogglePermissionPicker,
+        ApproveOnce,
+        ApproveSession,
+        RejectPermission,
         ToggleModelPicker,
         DismissModelPicker,
         CopySelection,
@@ -99,65 +121,42 @@ const PICKER_REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// the foreground thread long enough to delay input.
 const MAX_RECORDS_PER_UPDATE: usize = 256;
 const LIST_OVERDRAW: f32 = 600.;
-/// Horizontal row padding at scale 1; the fork button sits in the left one.
-const ROW_GUTTER: f32 = 28.;
-/// Room between the fork button and the message it belongs to.
-const FORK_BUTTON_GAP: f32 = 8.;
+/// Symmetrical horizontal padding of a chat row, matching Pie's conversation column.
+const ROW_GUTTER: f32 = 22.;
 const ROW_GROUP: &str = "chat-row";
 const TOOL_OUTPUT_PREVIEW_LINES: usize = 12;
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 2_000;
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    let bindings = [
         KeyBinding::new("enter", Submit, Some(text_input::KEY_CONTEXT)),
+        KeyBinding::new("alt-enter", FollowUp, Some(text_input::KEY_CONTEXT)),
         KeyBinding::new("escape", CancelRun, Some(KEY_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-m"),
-            ToggleModelPicker,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("alt-cmd-p", PauseRun, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-.", ForceAbort, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-a", TogglePermissionPicker, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-y", ApproveOnce, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-s", ApproveSession, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-n", RejectPermission, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-m", ToggleModelPicker, Some(KEY_CONTEXT), cx),
         // Text selected in the transcript; the composer has its own cmd-c.
-        KeyBinding::new(
-            &crate::keys::binding("cmd-c"),
-            CopySelection,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-c", CopySelection, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", DismissModelPicker, Some(MODEL_PICKER_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-t"),
-            ToggleTree,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-c"),
-            Compact,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-shift-t", ToggleTree, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-c", Compact, Some(KEY_CONTEXT), cx),
         KeyBinding::new("up", TreeUp, Some(TREE_CONTEXT)),
         KeyBinding::new("k", TreeUp, Some(TREE_CONTEXT)),
         KeyBinding::new("down", TreeDown, Some(TREE_CONTEXT)),
         KeyBinding::new("j", TreeDown, Some(TREE_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-up"),
-            TreeFirst,
-            Some(TREE_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-up", TreeFirst, Some(TREE_CONTEXT), cx),
         KeyBinding::new("home", TreeFirst, Some(TREE_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-down"),
-            TreeLast,
-            Some(TREE_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-down", TreeLast, Some(TREE_CONTEXT), cx),
         KeyBinding::new("end", TreeLast, Some(TREE_CONTEXT)),
         KeyBinding::new("left", TreePreviousBranch, Some(TREE_CONTEXT)),
         KeyBinding::new("right", TreeNextBranch, Some(TREE_CONTEXT)),
         KeyBinding::new("enter", TreeGo, Some(TREE_CONTEXT)),
         KeyBinding::new("alt-enter", TreeGoWithSummary, Some(TREE_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-enter"),
-            TreeFork,
-            Some(TREE_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-enter", TreeFork, Some(TREE_CONTEXT), cx),
         KeyBinding::new("escape", TreeClose, Some(TREE_CONTEXT)),
         KeyBinding::new("escape", LogClose, Some(log_viewer::LOG_CONTEXT)),
         KeyBinding::new("up", SlashUp, Some(SLASH_CONTEXT)),
@@ -175,19 +174,12 @@ pub fn bind_keys(cx: &mut App) {
             Some(plugin_view::PLUGIN_VIEW_CONTEXT),
         ),
         KeyBinding::new("escape", PromptCancel, Some(plugin_prompt::PROMPT_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-f"),
-            FindInSession,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(&crate::keys::binding("cmd-g"), FindNext, Some(KEY_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-g"),
-            FindPrevious,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-f", FindInSession, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-g", FindNext, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-g", FindPrevious, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CloseFind, Some(find::FIND_CONTEXT)),
-    ]);
+    ];
+    cx.bind_keys(bindings);
     // The usual find keys on Linux and Windows.
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
@@ -223,35 +215,9 @@ impl Global for TreePreviewHeight {}
 const TREE_PREVIEW_MIN: f32 = 60.;
 const TREE_LIST_MIN: f32 = 90.;
 
-/// Horizontal padding of a chat row. The left one holds the fork button,
-/// which follows `ui_font_scale`: 2 px, the button, and the gap to the
-/// message, 28 px in all at scale 1. A bigger button gets a wider padding,
-/// or it would lie over the first letters of the message from about 1.5.
-/// A smaller one does not narrow it, and the padding is whole pixels: up
-/// to scale 1 a message stands where it always did, and above it the
-/// message moves in by no more than the button grew.
-fn row_gutter(settings: &crate::settings::Settings) -> Pixels {
-    let needed = px(2.) + ButtonSize::Compact.height(settings) + px(FORK_BUTTON_GAP);
-    needed.ceil().max(px(ROW_GUTTER))
-}
-
-/// Where the fork button starts, from the left edge of the message: its
-/// own width and the gap before that edge.
-fn fork_buttons_left(settings: &crate::settings::Settings) -> Pixels {
-    -(ButtonSize::Compact.height(settings) + px(FORK_BUTTON_GAP))
-}
-
-/// Where the fork button starts, from the top of the message. One button is
-/// level with the first text line; with the "go back" button under it, the
-/// two sit around the middle of that line. Message text does not scale, so
-/// the middles stay (9 and 10 px down) and the buttons grow around them.
-fn fork_buttons_top(two: bool, settings: &crate::settings::Settings) -> Pixels {
-    let button = ButtonSize::Compact.height(settings);
-    if two {
-        px(10.) - button
-    } else {
-        px(9.) - button / 2.
-    }
+/// Horizontal padding of a chat row.
+fn row_gutter(_settings: &crate::settings::Settings) -> Pixels {
+    px(ROW_GUTTER)
 }
 
 fn details_expanded(cx: &App) -> bool {
@@ -301,11 +267,17 @@ enum Connection {
     Exited(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatStatus {
     Ready,
     Busy,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRole {
+    Main,
+    Sidecar { linked_to_main: bool },
 }
 
 /// Semantic changes the sidebar cares about. Streaming text does not emit.
@@ -325,6 +297,37 @@ pub enum ChatEvent {
     OpenFile { path: PathBuf, line: Option<u32> },
     /// The clicked file is not on disk.
     FileMissing(PathBuf),
+    /// Post-turn strip asked to open the right-dock git diff panel.
+    ReviewChanges,
+    /// Per-turn modified files footer asked to open a turn-scoped Review tab.
+    OpenTurnReview {
+        paths: Vec<PathBuf>,
+        prompt: Option<String>,
+    },
+    /// Composer usage popover asked to open the Session Info inspector tab.
+    OpenSessionInfo,
+    /// Post-turn strip asked to open the integrated terminal panel.
+    OpenTerminal,
+    /// Empty-chat Context Strip asked to start a fresh chat in another project.
+    SwitchProject(PathBuf),
+    /// Empty-chat Context Strip asked to open the Add Project folder picker.
+    AddProject,
+    /// Empty-chat Context Strip asked to open the Worktree management popover.
+    OpenWorktreeManager(PathBuf),
+    /// Empty session lazily isolated itself into a new Git worktree on first send.
+    WorktreePromoted {
+        worktree_path: PathBuf,
+        branch: String,
+    },
+    /// User asked Sidecar companion thread about a selected quote, annotation, or reply.
+    AskSidecar {
+        source_label: Option<String>,
+        body: String,
+    },
+    /// Sidecar header toggled `Linked ⇄ Standalone` mode.
+    ToggleSidecarLink(bool),
+    /// Sidecar pushed its latest conclusion back to the Main chat composer.
+    SendConclusionToMain(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,6 +375,11 @@ impl ToolCall {
     }
 
     fn text(tool: &str, args: &Value) -> (String, Option<String>) {
+        if codemode::is_codemode(tool)
+            && let Some(code) = codemode::extract_code(args)
+        {
+            return (code, Some("js".to_string()));
+        }
         let Some(fields) = args.as_object() else {
             return (String::new(), None);
         };
@@ -486,6 +494,21 @@ enum Tone {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AssistantPhase {
+    Commentary,
+    FinalAnswer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StopReason {
+    Stop,
+    ToolUse,
+    Error,
+    Aborted,
+    Other,
+}
+
 /// Rows are append-only. Indices therefore stay stable, which keeps
 /// `ListState::splice` bookkeeping trivial.
 enum Row {
@@ -509,8 +532,19 @@ enum Row {
         /// overriding the global default. Kept in the row so they survive
         /// scrolling the virtualized list.
         thought_overrides: BTreeMap<usize, bool>,
-        /// Measured while the answer was being written.
-        speed: Option<Speed>,
+        /// Usage and latency metrics for this answer (live or persisted).
+        speed: Option<AnswerMetrics>,
+        /// Optional OpenAI Responses API semantic phase (`commentary` vs
+        /// `final_answer`), parsed from `phase` or `textSignature`.
+        phase: Option<AssistantPhase>,
+        /// True when the same assistant message also emitted tool calls,
+        /// marking any prose in this row as pre-tool commentary.
+        has_sibling_tool_call: bool,
+        /// Normalized provider `stopReason` once known.
+        stop_reason: Option<StopReason>,
+        /// True when this row was split out as a commentary prelude from a
+        /// single assistant message that also contained a final answer block.
+        split_prelude: bool,
     },
     Tool {
         name: String,
@@ -528,9 +562,16 @@ enum Row {
         /// The tool call id when a plugin draws a live view in this row.
         view: Option<SharedString>,
         /// Everything the tool printed, for the log viewer.
-        log: ToolLog,
+        log: Box<ToolLog>,
         /// Other pi sessions this call points to (see `session_links`).
         links: Vec<LinkSpec>,
+        /// Added/removed line counts parsed from write/edit diff results.
+        diff_stats: Option<codemode::DiffStats>,
+        /// Structured nested calls, console logs, and script error for Codemode.
+        codemode_details: Option<Box<codemode::CodemodeDetails>>,
+        /// Usage/latency of a tool-only assistant message in history when no
+        /// `Row::Assistant` was emitted for that step.
+        assistant_speed: Option<AnswerMetrics>,
     },
     Notice {
         tone: Tone,
@@ -549,61 +590,128 @@ enum Row {
     Dialog(dialog::DialogRow),
 }
 
-/// How fast an answer came: the tokens the model wrote and how long that
-/// took. Known only for answers written while the session is open; pi does
-/// not record when the first token arrived.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Speed {
-    tokens: u64,
-    seconds: f32,
+/// Token usage, cache efficiency, latency, and throughput of an assistant
+/// response. Populated from persisted `usage` / `durationMs` / `ttftMs` fields
+/// when available, falling back to `answer_clock` for live streams from older
+/// `pi` binaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AnswerMetrics {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub timed_output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_tokens: u64,
+    pub ttft_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub gen_ms: Option<u64>,
 }
 
-impl Speed {
-    /// Shorter than this a measurement says more about how the events were
-    /// batched than about the model.
-    const SHORTEST: Duration = Duration::from_millis(500);
+impl AnswerMetrics {
+    /// Shorter than this a throughput sample reflects event batching noise.
+    const MIN_GEN_MS: u64 = 100;
 
-    /// From the first piece of output to the end of the message. A model
-    /// that reasons without showing it has been writing since the message
-    /// started, and its hidden tokens are in `output`, so then the clock
-    /// starts there.
-    fn measure(
-        output: u64,
-        hidden_reasoning: bool,
-        started: Instant,
-        first_output: Option<Instant>,
-        ended: Instant,
+    pub(super) fn from_message(
+        message: &Value,
+        has_visible_thinking: bool,
+        live_clock: Option<(Instant, Option<Instant>, Instant)>,
     ) -> Option<Self> {
-        let from = if hidden_reasoning {
-            started
-        } else {
-            first_output?
+        let usage = &message["usage"];
+        let raw_input = usage["input"].as_u64().unwrap_or_default();
+        let output_tokens = usage["output"].as_u64().unwrap_or_default();
+        let cache_read_tokens = usage["cacheRead"].as_u64().unwrap_or_default();
+        let cache_write_tokens = usage["cacheWrite"].as_u64().unwrap_or_default();
+        let reasoning_tokens = usage["reasoning"].as_u64().unwrap_or_default();
+
+        let input_tokens = raw_input
+            .saturating_add(cache_read_tokens)
+            .saturating_add(cache_write_tokens);
+        let total_tokens = input_tokens.saturating_add(output_tokens);
+
+        let clock_duration_ms = live_clock.and_then(|(started, _, ended)| {
+            ended
+                .checked_duration_since(started)
+                .map(|d| d.as_millis() as u64)
+        });
+        let clock_ttft_ms = live_clock
+            .and_then(|(started, first_output, _)| {
+                first_output?
+                    .checked_duration_since(started)
+                    .map(|d| d.as_millis() as u64)
+            })
+            .filter(|&ms| ms > 0);
+
+        let duration_ms = message["durationMs"].as_u64().or(clock_duration_ms);
+        let ttft_ms = message["ttftMs"].as_u64().or(clock_ttft_ms);
+
+        if total_tokens == 0 && duration_ms.is_none() {
+            return None;
+        }
+
+        let hidden_reasoning = reasoning_tokens > 0 && !has_visible_thinking;
+        let gen_ms = match (hidden_reasoning, duration_ms, ttft_ms) {
+            (true, Some(dur), _) => Some(dur),
+            (false, Some(dur), Some(ttft)) if ttft < dur => Some(dur - ttft),
+            (_, Some(dur), _) => Some(dur),
+            _ => None,
         };
-        let elapsed = ended.checked_duration_since(from)?;
-        (output > 0 && elapsed >= Self::SHORTEST).then_some(Self {
-            tokens: output,
-            seconds: elapsed.as_secs_f32(),
+
+        Some(Self {
+            input_tokens,
+            output_tokens,
+            timed_output_tokens: if gen_ms.is_some() { output_tokens } else { 0 },
+            cache_read_tokens,
+            total_tokens,
+            ttft_ms,
+            duration_ms,
+            gen_ms,
         })
     }
 
-    /// `48 tok/s`, or `7.4 tok/s` for a slow one.
-    fn label(&self) -> String {
-        let rate = self.tokens as f32 / self.seconds;
-        let rate = if rate < 10. {
+    /// Tokens per second over the effective generation window.
+    pub(super) fn rate(&self) -> Option<f64> {
+        let gen_ms = self.gen_ms?;
+        if self.timed_output_tokens == 0 || gen_ms < Self::MIN_GEN_MS {
+            return None;
+        }
+        Some(self.timed_output_tokens as f64 / (gen_ms as f64 / 1000.0))
+    }
+
+    /// Compact footer badge: `48 tok/s`, or `7.4 tok/s` under 10.
+    pub(super) fn label(&self) -> Option<String> {
+        let rate = self.rate()?;
+        let rate = if rate < 10.0 {
             format!("{rate:.1}")
         } else {
             format!("{rate:.0}")
         };
-        t!("chat-speed-rate", rate = rate)
+        Some(t!("chat-speed-rate", rate = rate))
     }
 
-    /// `1.2k tokens in 25.7 s`.
-    fn detail(&self) -> String {
-        t!(
+    /// Hover card value with 1 decimal place: `394.9`.
+    pub(super) fn card_rate(&self) -> Option<String> {
+        self.rate().map(|rate| format!("{rate:.1}"))
+    }
+
+    /// Prompt cache hit share: `99.0%` (`0.0%` when input is 0).
+    pub(super) fn cache_hit_rate(&self) -> String {
+        if self.input_tokens == 0 {
+            return "0.0%".to_string();
+        }
+        let pct = self.cache_read_tokens as f64 / self.input_tokens as f64 * 100.0;
+        format!("{pct:.1}%")
+    }
+
+    /// `1.2k tokens in 25.7 s` (used in the session usage popover).
+    pub(super) fn detail(&self) -> Option<String> {
+        let gen_ms = self.gen_ms?;
+        if self.timed_output_tokens == 0 || gen_ms < Self::MIN_GEN_MS {
+            return None;
+        }
+        Some(t!(
             "chat-speed-detail",
-            tokens = format_tokens(self.tokens),
-            seconds = format!("{:.1}", self.seconds)
-        )
+            tokens = format_tokens(self.timed_output_tokens),
+            seconds = format!("{:.1}", gen_ms as f64 / 1000.0)
+        ))
     }
 }
 
@@ -633,7 +741,38 @@ struct Jumping {
     text: String,
 }
 
+/// Runtime capabilities advertised by `pi-rs` in `get_state.data.capabilities`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Capabilities {
+    permissions: bool,
+    suspend: bool,
+    workspace: bool,
+    session_inspect: bool,
+    runs: bool,
+    navigate_tree: bool,
+}
+
+impl Capabilities {
+    fn from_value(value: &Value) -> Self {
+        let Some(map) = value.as_object() else {
+            return Self::default();
+        };
+        let flag = |key: &str| map.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Self {
+            permissions: flag("permissions"),
+            suspend: flag("suspend"),
+            workspace: flag("workspace"),
+            session_inspect: flag("sessionInspect"),
+            runs: flag("runs"),
+            // `pi-rs` exposes native `navigate_tree` whenever `capabilities` is present.
+            navigate_tree: true,
+        }
+    }
+}
+
 pub struct ChatView {
+    /// Whether this view is the primary conversation or a Sidecar companion thread.
+    role: ChatRole,
     /// How plugins name this open session (`sessions.*`).
     handle: String,
     /// pi commands sent for plugins, by request id.
@@ -691,6 +830,65 @@ pub struct ChatView {
     mention_dismissed: Option<SharedString>,
     mention_scroll: ScrollHandle,
     _mention_task: Task<()>,
+    /// Carried context chips above the composer (`Quote`, `Annotations`, `GitHubRef`, etc.).
+    composer_contexts: Vec<context_chips::PromptContext>,
+    next_context_id: u64,
+    inspecting_context_id: Option<u64>,
+    /// `#` GitHub PR/Issue completion cache and state.
+    github_ref_state: github_ref::GitHubRefState,
+    github_ref_highlight: usize,
+    github_ref_dismissed: Option<SharedString>,
+    _github_ref_task: Task<()>,
+    /// Category key currently hovered in the Context Budget breakdown bar/legend.
+    hovered_budget_category: Option<String>,
+    /// Whether the Project Access section inside the permission mode popover is expanded.
+    permission_trust_expanded: bool,
+    /// Optional provider filter pill selected inside the model picker.
+    model_provider_filter: Option<SharedString>,
+    /// Active in-place editor inside a historical user message bubble.
+    inline_edit: Option<row_user::InlineEditState>,
+    /// Serialized prompt waiting to send automatically once tree navigation completes.
+    pending_inline_resend: Option<String>,
+    /// Long user rows explicitly expanded by the user.
+    expanded_user_rows: HashSet<usize>,
+    /// Carried context chips expanded inside user bubbles `(row_index, context_id)`.
+    expanded_user_contexts: HashSet<(usize, u64)>,
+    /// Active user-turn sibling branches computed from `get_entries`.
+    branch_siblings: Vec<tree::UserBranchInfo>,
+    /// Hidden Git ref checkpoints captured before user turns, keyed by row index.
+    turn_checkpoints: HashMap<usize, checkpoint::TurnCheckpoint>,
+    /// Active checkpoint restore confirmation modal.
+    checkpoint_restore: Option<checkpoint::CheckpointRestorePreview>,
+    checkpoint_dialog_handle: gpuicn::dialog::DialogHandle,
+    /// Per-turn modified file summaries keyed by each settled turn's final reply row.
+    turn_file_summaries: HashMap<usize, Vec<row_footer::TurnFileChange>>,
+    /// Per-turn aggregated usage/latency metrics keyed by each settled turn's final reply row.
+    turn_usage_summaries: HashMap<usize, AnswerMetrics>,
+    /// Per-turn modified-files footer cards expanded by the user.
+    expanded_turn_file_footers: HashSet<usize>,
+    /// Codemode nested-call lists expanded past the 6-item preview.
+    expanded_codemode_lists: HashSet<usize>,
+    /// Individual nested calls inside Codemode expanded to show output/diff.
+    expanded_codemode_calls: HashSet<(usize, String)>,
+    /// Codemode script source drawers expanded by the user.
+    expanded_codemode_scripts: HashSet<usize>,
+    /// Codemode output/console drawers expanded by the user.
+    expanded_codemode_outputs: HashSet<usize>,
+    /// User turn row currently hovered in the left `TurnMinimap`.
+    hovered_minimap_turn: Option<usize>,
+    /// Measured transcript container width for auto-hiding `TurnMinimap`.
+    transcript_pane_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Image open in the fullscreen `gpuicn` Lightbox overlay.
+    lightbox_image: Option<Picture>,
+    lightbox_handle: gpuicn::dialog::DialogHandle,
+    lightbox_state: Option<Entity<gpuicn::lightbox::LightboxState>>,
+    /// Cross-surface pending annotations pool docked in the composer tray.
+    pending_annotations: Vec<annotations::PendingAnnotation>,
+    next_annotation_id: u64,
+    annotations_tray_expanded: bool,
+    quick_annotation: Option<annotations::QuickAnnotationDraft>,
+    annotation_dialog_handle: gpuicn::dialog::DialogHandle,
+    focus_quick_annotation: bool,
     /// Position while stepping through previous user messages with Up/Down.
     history_index: Option<usize>,
     /// Exact composer text placed by history navigation; any edit leaves
@@ -705,11 +903,15 @@ pub struct ChatView {
     /// A tree navigation prompt in flight: request id and the text to put
     /// back into the composer (when moving to a user message).
     navigating: Option<(String, Option<String>)>,
-    /// For the answer being written: when its message started and when its
-    /// first output arrived (see `Speed`).
+    /// Timestamp of the latest `turn_start` or non-assistant `message_end`
+    /// right before an LLM HTTP request is dispatched (`message_start` for
+    /// `assistant` only arrives after HTTP 200 headers + first chunk).
+    request_started: Option<Instant>,
+    /// For the answer being written: when its request started and when its
+    /// first content token arrived.
     answer_clock: Option<(Instant, Option<Instant>)>,
     /// The speed of the last answer measured in this session.
-    last_speed: Option<Speed>,
+    last_speed: Option<AnswerMetrics>,
     usage_stats: Option<usage::Stats>,
     usage_extra: Option<usage::Extra>,
     /// Free tokens below which pi compacts, `None` when auto-compaction is off.
@@ -723,7 +925,46 @@ pub struct ChatView {
     _usage_tick: Task<()>,
     picker_closed_at: Option<Instant>,
     running: bool,
+    /// Native `pi-rs` capabilities and runtime state from `get_state`.
+    capabilities: Capabilities,
+    permission_mode: Option<String>,
+    #[allow(dead_code)]
+    permission_rule_count: usize,
+    pending_permissions: Vec<permissions::PermissionRequest>,
+    permission_picker_open: bool,
+    permission_picker_closed_at: Option<Instant>,
+    permission_details_open: bool,
+    permission_reject_reason_open: bool,
+    permission_reject_input: Entity<TextInput>,
+    trust_state: crate::trust::TrustState,
+    trust_session_override: Option<bool>,
+    trust_banner_dismissed: bool,
+    is_suspending: bool,
+    is_suspended: bool,
+    suspend_summary: Option<String>,
+    can_continue_stopped: bool,
+    steering_queue: Vec<String>,
+    follow_up_queue: Vec<String>,
+    queue_scroll: ScrollHandle,
+    plan_ready: bool,
+    turn_modified_files: Vec<String>,
+    post_turn_files: Vec<String>,
+    post_turn_anchor: usize,
+    dismissed_post_turn_anchor: Option<usize>,
+    pending_recovery: Option<tray::PendingRecovery>,
+    extension_widgets: BTreeMap<String, Vec<String>>,
+    secondary_tray_expanded: bool,
+    git_context: context_strip::GitContextInfo,
+    _git_context_task: Task<()>,
+    project_picker_open: bool,
+    branch_picker_open: bool,
+    prefers_worktree_on_first_send: bool,
+    promoting_worktree: bool,
+    pending_first_send: Option<(String, String, Vec<Picture>)>,
+    extra_launch_args: Vec<String>,
     rows: Vec<Row>,
+    display_items: Vec<folding::DisplayItem>,
+    fold_overrides: HashMap<usize, bool>,
     list_state: ListState,
     active_assistant: Option<usize>,
     tool_rows: HashMap<String, usize>,
@@ -776,6 +1017,42 @@ impl ChatView {
         plugins: Entity<PluginRegistry>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_role(
+            workspace,
+            session_file,
+            installation,
+            plugins,
+            ChatRole::Main,
+            cx,
+        )
+    }
+
+    /// Starts an isolated Sidecar companion chat for `workspace`.
+    pub fn new_sidecar(
+        workspace: PathBuf,
+        installation: Installation,
+        plugins: Entity<PluginRegistry>,
+        linked_to_main: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_role(
+            workspace,
+            None,
+            installation,
+            plugins,
+            ChatRole::Sidecar { linked_to_main },
+            cx,
+        )
+    }
+
+    fn new_with_role(
+        workspace: PathBuf,
+        session_file: Option<PathBuf>,
+        installation: Installation,
+        plugins: Entity<PluginRegistry>,
+        role: ChatRole,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let handle = remote::next_handle();
         let draft_owner = match &session_file {
             Some(file) => drafts::Owner::Session(file.clone()),
@@ -794,8 +1071,13 @@ impl ChatView {
         let composer_subscription = cx.observe(&composer, |this, composer, cx| {
             this.slash_highlight = 0;
             this.mention_highlight = 0;
-            if this.slash_matches(cx).is_empty() && this.mention_token(cx).is_some() {
-                this.ensure_mention_index(cx);
+            this.github_ref_highlight = 0;
+            if this.slash_matches(cx).is_empty() {
+                if this.mention_token(cx).is_some() {
+                    this.ensure_mention_index(cx);
+                } else if this.github_ref_token(cx).is_some() {
+                    this.ensure_github_refs(cx);
+                }
             }
             if this.history_index.is_some()
                 && this.history_recalled.as_ref() != Some(&composer.read(cx).text())
@@ -827,19 +1109,20 @@ impl ChatView {
                     _ => {}
                 }
             }
-            this.list_state.reset(this.rows.len());
+            this.fold_overrides.clear();
+            this.reset_display_list();
             cx.notify();
         });
         let appearance_subscriptions = [
             cx.observe_global::<crate::settings::Settings>(|this, cx| {
-                this.list_state.reset(this.rows.len());
+                this.reset_display_list();
                 if let Some(viewer) = &this.log_viewer {
                     viewer.remeasure();
                 }
                 cx.notify();
             }),
             cx.observe_global::<crate::ui::Theme>(|this, cx| {
-                this.list_state.reset(this.rows.len());
+                this.reset_display_list();
                 cx.notify();
             }),
             // Another language: the texts that were made once are made again.
@@ -857,7 +1140,7 @@ impl ChatView {
                         command.arguments = fresh.arguments.clone();
                     }
                 }
-                this.list_state.reset(this.rows.len());
+                this.reset_display_list();
                 cx.notify();
             }),
         ];
@@ -876,6 +1159,7 @@ impl ChatView {
             }),
         ];
         let mut this = Self {
+            role,
             handle,
             plugin_calls: HashMap::new(),
             workspace,
@@ -902,6 +1186,42 @@ impl ChatView {
             mention_dismissed: None,
             mention_scroll: ScrollHandle::new(),
             _mention_task: Task::ready(()),
+            composer_contexts: Vec::new(),
+            next_context_id: 0,
+            inspecting_context_id: None,
+            github_ref_state: github_ref::GitHubRefState::Unloaded,
+            github_ref_highlight: 0,
+            github_ref_dismissed: None,
+            _github_ref_task: Task::ready(()),
+            hovered_budget_category: None,
+            permission_trust_expanded: false,
+            model_provider_filter: None,
+            inline_edit: None,
+            pending_inline_resend: None,
+            expanded_user_rows: HashSet::new(),
+            expanded_user_contexts: HashSet::new(),
+            branch_siblings: Vec::new(),
+            turn_checkpoints: HashMap::new(),
+            checkpoint_restore: None,
+            checkpoint_dialog_handle: gpuicn::dialog::DialogHandle::new(false),
+            turn_file_summaries: HashMap::new(),
+            turn_usage_summaries: HashMap::new(),
+            expanded_turn_file_footers: HashSet::new(),
+            expanded_codemode_lists: HashSet::new(),
+            expanded_codemode_calls: HashSet::new(),
+            expanded_codemode_scripts: HashSet::new(),
+            expanded_codemode_outputs: HashSet::new(),
+            hovered_minimap_turn: None,
+            transcript_pane_width: std::rc::Rc::new(std::cell::Cell::new(0.)),
+            lightbox_image: None,
+            lightbox_handle: gpuicn::dialog::DialogHandle::new(false),
+            lightbox_state: None,
+            pending_annotations: Vec::new(),
+            next_annotation_id: 0,
+            annotations_tray_expanded: false,
+            quick_annotation: None,
+            annotation_dialog_handle: gpuicn::dialog::DialogHandle::new(false),
+            focus_quick_annotation: false,
             history_index: None,
             history_recalled: None,
             compacting: false,
@@ -909,6 +1229,7 @@ impl ChatView {
             log_viewer: None,
             log_finished: None,
             navigating: None,
+            request_started: None,
             answer_clock: None,
             last_speed: None,
             usage_stats: None,
@@ -932,7 +1253,45 @@ impl ChatView {
             switching_model: false,
             picker_closed_at: None,
             running: false,
+            capabilities: Capabilities::default(),
+            permission_mode: None,
+            permission_rule_count: 0,
+            pending_permissions: Vec::new(),
+            permission_picker_open: false,
+            permission_picker_closed_at: None,
+            permission_details_open: false,
+            permission_reject_reason_open: false,
+            permission_reject_input: cx
+                .new(|cx| TextInput::new(t!("perm-reason-placeholder"), cx)),
+            trust_state: crate::trust::TrustState::NotRequired,
+            trust_session_override: None,
+            trust_banner_dismissed: false,
+            is_suspending: false,
+            is_suspended: false,
+            suspend_summary: None,
+            can_continue_stopped: false,
+            steering_queue: Vec::new(),
+            follow_up_queue: Vec::new(),
+            queue_scroll: ScrollHandle::new(),
+            plan_ready: false,
+            turn_modified_files: Vec::new(),
+            post_turn_files: Vec::new(),
+            post_turn_anchor: 0,
+            dismissed_post_turn_anchor: None,
+            pending_recovery: None,
+            extension_widgets: BTreeMap::new(),
+            secondary_tray_expanded: false,
+            git_context: context_strip::GitContextInfo::default(),
+            _git_context_task: Task::ready(()),
+            project_picker_open: false,
+            branch_picker_open: false,
+            prefers_worktree_on_first_send: false,
+            promoting_worktree: false,
+            pending_first_send: None,
+            extra_launch_args: Vec::new(),
             rows: Vec::new(),
+            display_items: Vec::new(),
+            fold_overrides: HashMap::new(),
             list_state: ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW)),
             active_assistant: None,
             tool_rows: HashMap::new(),
@@ -961,12 +1320,167 @@ impl ChatView {
             focus_prompt: false,
             find: None,
         };
+        this.refresh_trust_state();
+        this.refresh_git_context(cx);
         this.start_process(cx);
         this
     }
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
+    }
+
+    /// Concise snapshot of the main thread's latest turn for Linked Sidecar context.
+    pub fn main_summary_for_sidecar(&self) -> Option<String> {
+        let mut last_user: Option<String> = None;
+        let mut last_assistant: Option<String> = None;
+        for row in self.rows.iter().rev() {
+            match row {
+                Row::Assistant { text, .. }
+                    if last_assistant.is_none() && !text.trim().is_empty() =>
+                {
+                    last_assistant = Some(truncate_chars(text.trim(), 700));
+                }
+                Row::User { text, .. } if last_user.is_none() => {
+                    let parsed = context_chips::parse_contexts(text);
+                    let typed = sessions::typed_text(&parsed.user_text);
+                    let trimmed = typed.trim();
+                    if !trimmed.is_empty() {
+                        last_user = Some(truncate_chars(trimmed, 400));
+                    }
+                }
+                _ => {}
+            }
+            if last_user.is_some() && last_assistant.is_some() {
+                break;
+            }
+        }
+        let mut parts = Vec::new();
+        if let Some(u) = last_user {
+            parts.push(format!("User: {u}"));
+        }
+        if let Some(a) = last_assistant {
+            parts.push(format!("Assistant: {a}"));
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// Latest non-empty assistant reply in this thread (used by Sidecar's
+    /// `Send conclusion to Main` button).
+    pub fn latest_assistant_reply(&self) -> Option<String> {
+        self.rows.iter().rev().find_map(|row| match row {
+            Row::Assistant { text, .. } if !text.trim().is_empty() => {
+                Some(text.trim().to_string())
+            }
+            _ => None,
+        })
+    }
+
+    /// Updates Sidecar's `Linked ⇄ Standalone` state and refreshes or clears
+    /// its automatic `SidecarLinked` context chip.
+    pub fn set_sidecar_linked(
+        &mut self,
+        linked_to_main: bool,
+        summary: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.role = ChatRole::Sidecar { linked_to_main };
+        self.composer_contexts
+            .retain(|c| c.kind != context_chips::PromptContextKind::SidecarLinked);
+        if linked_to_main
+            && let Some(summary) = summary.filter(|s| !s.trim().is_empty())
+        {
+            self.next_context_id += 1;
+            let id = self.next_context_id;
+            self.composer_contexts.insert(
+                0,
+                context_chips::PromptContext::new(
+                    id,
+                    context_chips::PromptContextKind::SidecarLinked,
+                    None,
+                    summary,
+                ),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Appends a conclusion sent back from Sidecar as a carried context chip.
+    pub fn attach_sidecar_conclusion(&mut self, conclusion: String, cx: &mut Context<Self>) {
+        self.append_composer_context(
+            context_chips::PromptContextKind::SidecarConclusion,
+            Some(t!("panel-sidecar")),
+            conclusion,
+            cx,
+        );
+    }
+
+    fn render_sidecar_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ChatRole::Sidecar { linked_to_main } = self.role else {
+            return None;
+        };
+        let colors = cx.theme().colors.clone();
+        let conclusion = self.latest_assistant_reply();
+        Some(
+            h_flex()
+                .flex_none()
+                .w_full()
+                .h(ui_px(32., cx))
+                .px(px(10.))
+                .gap(px(6.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .bg(colors.panel_background)
+                .child(
+                    h_flex()
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .rounded(px(6.))
+                        .bg(colors.element_background)
+                        .child(
+                            Button::new("sidecar-mode-linked", t!("sidecar-linked"))
+                                .size(ButtonSize::Compact)
+                                .toggle_state(linked_to_main)
+                                .tooltip(Tooltip::text(t!("sidecar-linked-tooltip")))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(ChatEvent::ToggleSidecarLink(true));
+                                })),
+                        )
+                        .child(
+                            Button::new("sidecar-mode-standalone", t!("sidecar-standalone"))
+                                .size(ButtonSize::Compact)
+                                .toggle_state(!linked_to_main)
+                                .tooltip(Tooltip::text(t!("sidecar-standalone-tooltip")))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(ChatEvent::ToggleSidecarLink(false));
+                                })),
+                        ),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("sidecar-send-conclusion", t!("sidecar-send-conclusion"))
+                        .icon(IconName::ArrowUp)
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .disabled(conclusion.is_none())
+                        .tooltip(Tooltip::text(t!("sidecar-send-conclusion-tooltip")))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Some(text) = conclusion.clone() {
+                                cx.emit(ChatEvent::SendConclusionToMain(text));
+                            }
+                        })),
+                )
+                .child(
+                    IconButton::new("sidecar-new", IconName::Plus)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(t!("sidecar-new-thread")))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(ChatEvent::NewSession);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Text a plugin sends to the composer of the active chat.
@@ -1231,7 +1745,9 @@ impl ChatView {
             let at = text.find(line.as_str())?;
             Some((index, at as f32 / text.len().max(1) as f32))
         });
-        if let Some((item_ix, share)) = found {
+        if let Some((row_ix, share)) = found {
+            self.ensure_row_unfolded(row_ix);
+            let item_ix = self.display_index_for_row(row_ix).unwrap_or(row_ix);
             self.list_state.scroll_to(gpui::ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
@@ -1285,6 +1801,50 @@ impl ChatView {
         self.queued_dialog_answer = None;
         self.focused_view = None;
         self.running = false;
+        self.pending_permissions.clear();
+        self.permission_picker_open = false;
+        self.permission_details_open = false;
+        self.permission_reject_reason_open = false;
+        self.is_suspending = false;
+        self.is_suspended = false;
+        self.suspend_summary = None;
+        self.can_continue_stopped = false;
+        self.steering_queue.clear();
+        self.follow_up_queue.clear();
+        self.plan_ready = false;
+        self.turn_modified_files.clear();
+        self.post_turn_files.clear();
+        self.post_turn_anchor = 0;
+        self.dismissed_post_turn_anchor = None;
+        self.pending_recovery = None;
+        self.extension_widgets.clear();
+        self.secondary_tray_expanded = false;
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.inspecting_context_id = None;
+        self.github_ref_highlight = 0;
+        self.github_ref_dismissed = None;
+        self.hovered_budget_category = None;
+        self.permission_trust_expanded = false;
+        self.model_provider_filter = None;
+        self.inline_edit = None;
+        self.pending_inline_resend = None;
+        self.expanded_user_rows.clear();
+        self.expanded_user_contexts.clear();
+        self.branch_siblings.clear();
+        self.checkpoint_restore = None;
+        self.turn_file_summaries.clear();
+        self.turn_usage_summaries.clear();
+        self.expanded_turn_file_footers.clear();
+        self.expanded_codemode_lists.clear();
+        self.expanded_codemode_calls.clear();
+        self.expanded_codemode_scripts.clear();
+        self.expanded_codemode_outputs.clear();
+        self.hovered_minimap_turn = None;
+        self.lightbox_image = None;
+        self.lightbox_state = None;
+        self.quick_annotation = None;
+        self.focus_quick_annotation = false;
         self.pending_prompt = false;
         self.switching_model = false;
         self.forking = None;
@@ -1292,6 +1852,7 @@ impl ChatView {
         self.forked = false;
         self.compacting = false;
         self.navigating = None;
+        self.request_started = None;
         self.answer_clock = None;
         self.last_speed = None;
         self.tree = None;
@@ -1300,14 +1861,16 @@ impl ChatView {
         self.history_index = None;
         self.history_recalled = None;
         self.rows.clear();
+        self.fold_overrides.clear();
         self.tool_rows.clear();
         self.active_assistant = None;
         self.markdown_cache.clear();
         self.selection
             .update(cx, |selection, cx| selection.clear(cx));
-        self.list_state.reset(0);
+        self.reset_display_list();
+        self.refresh_trust_state();
         self.start_process(cx);
-        self.list_state.reset(self.rows.len());
+        self.reset_display_list();
     }
 
     fn start_process(&mut self, cx: &mut Context<Self>) {
@@ -1315,16 +1878,23 @@ impl ChatView {
         self._events_task = Task::ready(());
         self.running = false;
         let extensions = self.plugins.read(cx).pi_extensions().to_vec();
+        let mut launch_args = self.extra_launch_args.clone();
+        if self.role != ChatRole::Main && !launch_args.iter().any(|arg| arg == "--no-session") {
+            // Sidecar companion threads stay in memory and never pollute the
+            // workspace's Sessions sidebar or session history on disk.
+            launch_args.push("--no-session".to_string());
+        }
         let spawned = pi::spawn_pi(
             &self.installation,
             &self.workspace,
             self.session_file.as_deref(),
             &extensions,
+            &launch_args,
         );
         match spawned {
             Ok((process, receiver)) => {
                 eprintln!(
-                    "pi-gpui: started pi in {} ({})",
+                    "pi-code: started pi in {} ({})",
                     self.workspace.display(),
                     self.session_file.as_deref().map_or_else(
                         || "new session".to_string(),
@@ -1418,16 +1988,25 @@ impl ChatView {
             self.accept_mention(index, cx);
             return;
         }
+        if let Some(&index) = self.github_ref_matches(cx).get(self.github_ref_highlight) {
+            self.accept_github_ref(index, cx);
+            return;
+        }
         // Chips for pasted files and images become their paths here.
         let text = self.composer.read(cx).submit_text();
         let message = text.trim();
-        if message.is_empty() || !matches!(self.connection, Connection::Ready(_)) {
+        if (message.is_empty() && self.composer_contexts.is_empty())
+            || !matches!(self.connection, Connection::Ready(_))
+        {
             return;
         }
         if self.compacting || self.navigating.is_some() {
             return;
         }
-        if let Some((name, arguments)) = slash::parse(message) {
+        if !message.is_empty()
+            && self.composer_contexts.is_empty()
+            && let Some((name, arguments)) = slash::parse(message)
+        {
             let (name, arguments) = (name.to_string(), arguments.to_string());
             if self.run_builtin(&name, &arguments, window, cx) {
                 self.composer.update(cx, |composer, cx| composer.clear(cx));
@@ -1443,11 +2022,42 @@ impl ChatView {
         // Skills named in the message come with their instructions; the
         // row holds the message as pi will keep it.
         let (sent, kept) = slash::with_skills(message, &self.slash_commands);
+        let sent = context_chips::serialize_contexts(&self.composer_contexts, &sent);
+        let kept = context_chips::serialize_contexts(&self.composer_contexts, &kept);
         let images = attachments::image_paths_in(message)
             .into_iter()
             .map(Picture::File)
             .collect();
+        if self.rows.is_empty()
+            && self.prefers_worktree_on_first_send
+            && !self.git_context.is_worktree
+        {
+            self.promote_to_worktree_and_send(sent, kept, images, cx);
+            return;
+        }
         self.send_message(sent, kept, images, cx);
+    }
+
+    pub(super) fn choose_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t!("composer-attach-prompt").into()),
+        });
+        let composer = self.composer.clone();
+        let focus = composer.read(cx).focus_handle(cx);
+        window.spawn(cx, async move |cx| {
+            if let Ok(Ok(Some(selected))) = paths.await
+                && !selected.is_empty()
+            {
+                let _ = cx.update(|window, cx| {
+                    composer.update(cx, |composer, cx| composer.attach_paths(&selected, cx));
+                    window.focus(&focus, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// For a pi on another machine: copies the attachments there and reads
@@ -1492,7 +2102,13 @@ impl ChatView {
                 match prepared {
                     // Edited meanwhile: the person decides again.
                     Ok(_) if this.composer.read(cx).submit_text() != before => {}
-                    Ok((sent, kept)) => this.send_message(sent, kept, images, cx),
+                    Ok((sent, kept)) => {
+                        let sent =
+                            context_chips::serialize_contexts(&this.composer_contexts, &sent);
+                        let kept =
+                            context_chips::serialize_contexts(&this.composer_contexts, &kept);
+                        this.send_message(sent, kept, images, cx);
+                    }
                     Err(error) => {
                         let previous_len = this.rows.len();
                         this.push_notice(Tone::Error, error);
@@ -1515,6 +2131,10 @@ impl ChatView {
     ) {
         let steering = self.running;
         let mut command = json!({ "type": "prompt", "message": sent });
+        let rpc_images: Vec<Value> = images.iter().filter_map(Picture::to_rpc_image).collect();
+        if !rpc_images.is_empty() {
+            command["images"] = json!(rpc_images);
+        }
         if steering {
             command["streamingBehavior"] = json!("steer");
         }
@@ -1522,6 +2142,7 @@ impl ChatView {
         let previous_len = self.rows.len();
         match self.send(command) {
             Ok(_) => {
+                self.capture_turn_checkpoint(previous_len, cx);
                 self.rows.push(Row::User {
                     at: Some(now_ms()),
                     text: SharedString::from(kept),
@@ -1531,9 +2152,11 @@ impl ChatView {
                 self.pending_prompt = true;
                 self.history_index = None;
                 self.history_recalled = None;
+                self.composer_contexts.clear();
+                self.inspecting_context_id = None;
                 self.composer.update(cx, |composer, cx| composer.clear(cx));
                 // Sending is an explicit "show me the latest": re-enter follow mode.
-                self.list_state.reset(self.rows.len());
+                self.reset_display_list();
                 cx.emit(ChatEvent::Changed);
             }
             Err(error) => {
@@ -1544,14 +2167,46 @@ impl ChatView {
         cx.notify();
     }
 
-    fn cancel_run(&mut self, _: &CancelRun, _window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_run(&mut self, _: &CancelRun, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.read(cx).is_ime_composing_or_just_committed() {
+            return;
+        }
+        if self.quick_annotation.take().is_some() || self.annotation_dialog_handle.is_open() {
+            self.annotation_dialog_handle.close(window, cx);
+            window.focus(&self.composer_focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if self.lightbox_image.is_some() || self.lightbox_handle.is_open() {
+            self.close_lightbox(window, cx);
+            return;
+        }
+        if self.checkpoint_restore.take().is_some() || self.checkpoint_dialog_handle.is_open() {
+            self.checkpoint_dialog_handle.close(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.inline_edit.is_some() {
+            self.cancel_inline_edit(window, cx);
             return;
         }
         if self
             .selection
             .update(cx, TextSelection::dismiss_markdown_menu)
         {
+            return;
+        }
+        if self.inspecting_context_id.is_some() {
+            self.inspecting_context_id = None;
+            cx.notify();
+            return;
+        }
+        if self.permission_picker_open {
+            self.close_permission_picker(cx);
+            return;
+        }
+        if self.project_picker_open || self.branch_picker_open {
+            self.close_context_strip_popovers(cx);
             return;
         }
         // Esc first dismisses the question pi waits on, then stops the run.
@@ -1576,7 +2231,14 @@ impl ChatView {
 
     fn apply_batch(&mut self, batch: Vec<JsonlMessage>, cx: &mut Context<Self>) {
         let previous_len = self.rows.len();
-        let summary_before = (self.is_running(), self.title(), self.session_file.clone());
+        let summary_before = (
+            self.is_running(),
+            self.asks(),
+            self.pending_permission_count(),
+            self.is_suspended,
+            self.title(),
+            self.session_file.clone(),
+        );
         let mut changed = Vec::new();
         let mut settled = false;
         self.forward_to_plugins(&batch, cx);
@@ -1611,20 +2273,31 @@ impl ChatView {
         // A streamed link definition can change earlier text even off screen.
         if let Some(key) = self.selection.read(cx).group_key()
             && let Some(&index) = changed.iter().find(|index| key == format!("{index}:md"))
-            && let Some(Row::Assistant { text, .. }) = self.rows.get(index)
+            && let Some(Row::Assistant {
+                text, streaming, ..
+            }) = self.rows.get(index)
         {
-            let document = cached_answer(&mut self.markdown_cache, index, text);
+            let document = cached_answer(&mut self.markdown_cache, index, text, *streaming);
             self.selection.update(cx, |selection, cx| {
                 selection.validate_document(&document.text, cx)
             });
         }
         if std::mem::take(&mut self.needs_list_reset) {
-            self.list_state.reset(self.rows.len());
+            self.reset_display_list();
             self.apply_reveal();
         } else {
             self.sync_list(previous_len, changed);
         }
-        if summary_before != (self.is_running(), self.title(), self.session_file.clone()) {
+        if summary_before
+            != (
+                self.is_running(),
+                self.asks(),
+                self.pending_permission_count(),
+                self.is_suspended,
+                self.title(),
+                self.session_file.clone(),
+            )
+        {
             cx.emit(ChatEvent::Changed);
         }
         if settled || std::mem::take(&mut self.forked) {
@@ -1633,19 +2306,113 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Tells the list which rows need re-measuring: changed existing rows are
-    /// replaced one-for-one, new rows are appended. Never resets the list, so
-    /// the reader's scroll position survives streaming.
-    fn sync_list(&mut self, previous_len: usize, mut changed: Vec<usize>) {
-        changed.sort_unstable();
-        changed.dedup();
-        for index in changed.into_iter().filter(|index| *index < previous_len) {
+    /// Rebuilds the folded display projection and resets the list to the bottom.
+    fn reset_display_list(&mut self) {
+        self.turn_file_summaries = row_footer::compute_turn_modified_files(&self.rows, self.running);
+        self.turn_usage_summaries =
+            row_footer::compute_turn_usage_summaries(&self.rows, self.running);
+        self.display_items = folding::project(&self.rows, self.running);
+        self.list_state.reset(self.display_items.len());
+    }
+
+    /// Tells the list which display items need re-measuring after `rows` changed.
+    /// Never resets scroll position during streaming or group folding.
+    fn sync_list(&mut self, _previous_len: usize, changed: Vec<usize>) {
+        self.turn_file_summaries = row_footer::compute_turn_modified_files(&self.rows, self.running);
+        self.turn_usage_summaries =
+            row_footer::compute_turn_usage_summaries(&self.rows, self.running);
+        let next = folding::project(&self.rows, self.running);
+        let old_len = self.display_items.len();
+        let next_len = next.len();
+
+        let same_shape = old_len == next_len
+            && self
+                .display_items
+                .iter()
+                .zip(next.iter())
+                .all(|(old, new)| old == new);
+
+        if same_shape {
+            self.display_items = next;
+            let mut disp_changed: Vec<usize> = changed
+                .into_iter()
+                .filter_map(|row| self.display_index_for_row(row))
+                .collect();
+            disp_changed.sort_unstable();
+            disp_changed.dedup();
+            for index in disp_changed {
+                self.list_state.splice(index..index + 1, 1);
+            }
+            return;
+        }
+
+        let prefix = self
+            .display_items
+            .iter()
+            .zip(next.iter())
+            .take_while(|(old, new)| old == new)
+            .count();
+
+        self.display_items = next;
+        // Re-measure any changed row inside the unchanged prefix.
+        let mut prefix_changed: Vec<usize> = changed
+            .into_iter()
+            .filter_map(|row| self.display_index_for_row(row))
+            .filter(|&disp| disp < prefix)
+            .collect();
+        prefix_changed.sort_unstable();
+        prefix_changed.dedup();
+        for index in prefix_changed {
             self.list_state.splice(index..index + 1, 1);
         }
-        if self.rows.len() > previous_len {
-            self.list_state
-                .splice(previous_len..previous_len, self.rows.len() - previous_len);
+        if prefix < old_len || prefix < next_len {
+            self.list_state.splice(prefix..old_len, next_len - prefix);
         }
+    }
+
+    fn display_index_for_row(&self, row: usize) -> Option<usize> {
+        self.display_items
+            .iter()
+            .position(|item| item.contains_row(row))
+    }
+
+    fn splice_row(&mut self, row: usize) {
+        for (index, item) in self.display_items.iter().enumerate() {
+            if item.references_row(row) {
+                self.list_state.splice(index..index + 1, 1);
+            }
+        }
+    }
+
+    fn ensure_row_unfolded(&mut self, row: usize) {
+        let Some((disp_ix, anchor)) = self
+            .display_items
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| {
+                item.references_row(row)
+                    .then(|| item.group_anchor())
+                    .flatten()
+                    .map(|anchor| (i, anchor))
+            })
+        else {
+            return;
+        };
+        if self.fold_overrides.insert(anchor, true) != Some(true) {
+            self.list_state.splice(disp_ix..disp_ix + 1, 1);
+        }
+    }
+
+    fn toggle_group(&mut self, anchor: usize, open: bool, cx: &mut Context<Self>) {
+        self.fold_overrides.insert(anchor, !open);
+        if let Some(disp_ix) = self
+            .display_items
+            .iter()
+            .position(|item| item.group_anchor() == Some(anchor))
+        {
+            self.list_state.splice(disp_ix..disp_ix + 1, 1);
+        }
+        cx.notify();
     }
 
     /// What happened while the history of a pi that was already working was
@@ -1701,6 +2468,7 @@ impl ChatView {
             self.apply_record(&record, &mut changed, cx);
         }
         // The answer in progress began before anyone here looked at a clock.
+        self.request_started = None;
         self.answer_clock = None;
     }
 
@@ -1716,18 +2484,48 @@ impl ChatView {
             "response" => self.apply_response(record, cx),
             "agent_start" => {
                 self.running = true;
+                self.request_started = Some(Instant::now());
                 self.pending_prompt = false;
+                self.is_suspending = false;
+                self.is_suspended = false;
+                self.suspend_summary = None;
+                self.can_continue_stopped = false;
+                self.plan_ready = false;
+                self.turn_modified_files.clear();
+                self.post_turn_files.clear();
+                self.pending_recovery = None;
             }
             "agent_settled" => {
                 self.running = false;
+                self.request_started = None;
+                self.is_suspending = false;
                 self.pending_prompt = false;
                 self.close_dialog(dialog::DialogState::Closed, changed, cx);
                 self.queued_dialog_answer = None;
                 self.finish_streaming(changed);
                 self.request_stats();
-                if record["aborted"].as_bool() == Some(true) {
+                let _ = self.send(json!({ "type": "get_entries" }));
+                if !self.turn_modified_files.is_empty() {
+                    self.post_turn_files = std::mem::take(&mut self.turn_modified_files);
+                    self.post_turn_anchor = self.post_turn_anchor.saturating_add(1);
+                }
+                if self.current_permission_mode() == permissions::PermissionMode::Plan
+                    && self.rows.iter().rev().any(|row| {
+                        matches!(row, Row::Assistant { text, .. } if !text.trim().is_empty())
+                    })
+                {
+                    self.plan_ready = true;
+                }
+                let aborted = record["aborted"].as_bool() == Some(true);
+                if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
                 }
+                if aborted || self.is_suspended {
+                    self.send_all([json!({ "type": "get_state" })]);
+                }
+            }
+            "turn_start" => {
+                self.request_started = Some(Instant::now());
             }
             "message_start" if record["message"]["role"] == "assistant" => {
                 self.finish_streaming(changed);
@@ -1739,15 +2537,24 @@ impl ChatView {
                     error: None,
                     thought_overrides: BTreeMap::new(),
                     speed: None,
+                    phase: None,
+                    has_sibling_tool_call: false,
+                    stop_reason: None,
+                    split_prelude: false,
                 });
                 self.active_assistant = Some(self.rows.len() - 1);
-                self.answer_clock = Some((Instant::now(), None));
+                let now = Instant::now();
+                let started = resolve_answer_clock_start(self.request_started.take(), now);
+                self.answer_clock = Some((started, None));
             }
             "message_update" => {
                 self.apply_message_update(&record["assistantMessageEvent"], changed)
             }
             "message_end" if record["message"]["role"] == "assistant" => {
                 self.apply_assistant_end(&record["message"], changed);
+            }
+            "message_end" => {
+                self.request_started = Some(Instant::now());
             }
             // Its row came with the history.
             "tool_execution_start"
@@ -1756,7 +2563,7 @@ impl ChatView {
                     .is_some_and(|call_id| self.tool_rows.contains_key(call_id)) => {}
             "tool_execution_start" => {
                 let name = record["toolName"].as_str().unwrap_or("tool").to_string();
-                let detail = tool_detail(&record["args"]);
+                let detail = tool_detail_for(&name, &record["args"]);
                 self.rows.push(Row::Tool {
                     file: FileTarget::from_tool(&name, &record["args"]),
                     call: ToolCall::new(&name, &record["args"]),
@@ -1767,10 +2574,10 @@ impl ChatView {
                     images: Vec::new(),
                     expanded: None,
                     view: None,
-                    log: ToolLog {
+                    log: Box::new(ToolLog {
                         started: Some(Instant::now()),
                         ..ToolLog::default()
-                    },
+                    }),
                     links: session_links::collect(
                         self.plugins.read(cx).session_link_rules(),
                         record["toolName"].as_str().unwrap_or_default(),
@@ -1778,6 +2585,9 @@ impl ChatView {
                         &Value::Null,
                         &self.workspace,
                     ),
+                    diff_stats: None,
+                    codemode_details: None,
+                    assistant_speed: None,
                 });
                 if let Some(call_id) = record["toolCallId"].as_str() {
                     self.tool_rows
@@ -1813,6 +2623,8 @@ impl ChatView {
                         images,
                         log,
                         links,
+                        diff_stats,
+                        codemode_details,
                         ..
                     }) = self.rows.get_mut(index)
                 {
@@ -1831,6 +2643,24 @@ impl ChatView {
                         file.set_changed_line(&result["details"]);
                     }
                     let text = tool_result_text(name, result);
+                    if let Some(stats) = codemode::extract_diff_stats(name, &text, &result["details"])
+                        .or_else(|| codemode::extract_diff_stats(name, &text, &record["args"]))
+                    {
+                        *diff_stats = Some(stats);
+                    }
+                    if codemode::is_codemode(name)
+                        && let Some(cm) = codemode::parse_codemode_details(result)
+                    {
+                        for nested in &cm.nested_calls {
+                            if let Some(path) = nested.path.as_deref()
+                                && nested.diff_stats.is_some()
+                                && !self.turn_modified_files.iter().any(|p| p == path)
+                            {
+                                self.turn_modified_files.push(path.to_string());
+                            }
+                        }
+                        *codemode_details = Some(Box::new(cm));
+                    }
                     // Live output shows its newest lines; a finished bash
                     // too, since the end (errors, exit code) matters most.
                     *output = if !finished || is_shell(name) {
@@ -1861,11 +2691,27 @@ impl ChatView {
                         *images = pictures;
                     }
                     if finished {
-                        *status = if record["isError"].as_bool() == Some(true) {
+                        let is_error = record["isError"].as_bool() == Some(true);
+                        *status = if is_error {
                             ToolStatus::Failed
                         } else {
                             ToolStatus::Done
                         };
+                        if !is_error
+                            && matches!(
+                                name.as_str(),
+                                "edit" | "write" | "create_file" | "patch" | "multi_edit"
+                            )
+                            && let Some(path) = record["args"]["path"]
+                                .as_str()
+                                .or_else(|| record["args"]["file_path"].as_str())
+                                .or_else(|| record["args"]["file"].as_str())
+                        {
+                            let path = path.to_string();
+                            if !self.turn_modified_files.contains(&path) {
+                                self.turn_modified_files.push(path);
+                            }
+                        }
                     }
                     changed.push(index);
                 }
@@ -1930,6 +2776,58 @@ impl ChatView {
                 ),
             ),
             "extension_ui_request" => self.apply_extension_request(record, changed, cx),
+            "permission_request" => {
+                if let Some(req) = permissions::PermissionRequest::from_record(record)
+                    && !self
+                        .pending_permissions
+                        .iter()
+                        .any(|existing| existing.id == req.id)
+                {
+                    self.pending_permissions.push(req);
+                }
+            }
+            "permission_mode_changed" => {
+                if let Some(mode) = record["mode"]
+                    .as_str()
+                    .or_else(|| record["permissionMode"].as_str())
+                {
+                    self.permission_mode = Some(mode.to_string());
+                    if permissions::PermissionMode::from_wire(mode)
+                        != Some(permissions::PermissionMode::Plan)
+                    {
+                        self.plan_ready = false;
+                    }
+                }
+            }
+            "queue_update" => {
+                let extract = |value: &Value| -> Vec<String> {
+                    value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| {
+                            item.as_str()
+                                .or_else(|| item["message"].as_str())
+                                .or_else(|| item["text"].as_str())
+                                .map(str::to_string)
+                        })
+                        .collect()
+                };
+                self.steering_queue = extract(&record["steering"]);
+                self.follow_up_queue = extract(&record["followUp"]);
+            }
+            "suspend_requested" => {
+                self.is_suspending = true;
+            }
+            "session_suspended" => {
+                self.is_suspending = false;
+                self.is_suspended = true;
+                self.running = false;
+                self.suspend_summary = record["reason"]["summary"]
+                    .as_str()
+                    .or_else(|| record["reason"].as_str())
+                    .map(str::to_string);
+            }
             _ => {}
         }
     }
@@ -1953,12 +2851,14 @@ impl ChatView {
         if record["success"].as_bool() == Some(false) {
             if matches!(command, "get_fork_messages" | "fork" | "clone") {
                 self.forking = None;
+                self.pending_inline_resend = None;
             }
-            if command == "get_entries" {
-                self.jumping = None;
+            if command == "get_entries" && self.jumping.take().is_some() {
+                self.pending_inline_resend = None;
             }
             if is_navigation {
                 self.navigating = None;
+                self.pending_inline_resend = None;
             }
             if command == "compact" {
                 self.compacting = false;
@@ -1980,6 +2880,27 @@ impl ChatView {
                 self.model = ModelInfo::from_value(&data["model"]);
                 self.thinking_level = data["thinkingLevel"].as_str().map(str::to_string);
                 self.running = data["isStreaming"].as_bool().unwrap_or(false);
+                self.is_suspending = data["isSuspending"].as_bool().unwrap_or(false);
+                self.is_suspended = data["isSuspended"].as_bool().unwrap_or(false);
+                self.can_continue_stopped = data["canContinueStopped"].as_bool().unwrap_or(false);
+                self.pending_recovery = tray::PendingRecovery::from_value(&data["pendingRecovery"]);
+                if !self.has_urgent_tray_prompt() {
+                    self.secondary_tray_expanded = false;
+                }
+                if data["capabilities"].is_object() {
+                    self.capabilities = Capabilities::from_value(&data["capabilities"]);
+                }
+                if let Some(mode) = data["permissionMode"].as_str() {
+                    self.permission_mode = Some(mode.to_string());
+                }
+                if let Some(rules) = data["permissionRules"].as_object() {
+                    let count = ["allow", "deny", "ask"]
+                        .into_iter()
+                        .filter_map(|bucket| rules.get(bucket).and_then(Value::as_array))
+                        .map(Vec::len)
+                        .sum();
+                    self.permission_rule_count = count;
+                }
                 self.session_name = data["sessionName"].as_str().map(str::to_string);
                 if let Some(file) = data["sessionFile"].as_str() {
                     let file = remote_path::beside(&self.workspace, file);
@@ -1988,6 +2909,7 @@ impl ChatView {
                         *session = file;
                     }
                 }
+                self.flush_pending_first_send(cx);
             }
             "get_messages" if self.loading_history => {
                 self.loading_history = false;
@@ -2010,6 +2932,11 @@ impl ChatView {
                 // A fork that has messages keeps its text like any session.
                 self.save_draft(cx);
                 self.request_stats();
+                let _ = self.send(json!({ "type": "get_entries" }));
+                if let Some(edited) = self.pending_inline_resend.take() {
+                    let (sent, kept) = slash::with_skills(&edited, &self.slash_commands);
+                    self.send_message(sent, kept, Vec::new(), cx);
+                }
             }
             "get_available_models" => {
                 let mut models: Vec<ModelInfo> = data["models"]
@@ -2046,9 +2973,11 @@ impl ChatView {
             "set_thinking_level" => self.send_all([json!({ "type": "get_state" })]),
             "get_fork_messages" => self.continue_fork(data),
             "fork" | "clone" => self.finish_fork(data, cx),
-            "prompt" if is_navigation => {
+            "prompt" | "navigate_tree" if is_navigation => {
                 if let Some((_, text)) = self.navigating.take() {
-                    if let Some(text) = text {
+                    if self.pending_inline_resend.is_none()
+                        && let Some(text) = text
+                    {
                         let text = sessions::typed_text(&text);
                         self.composer
                             .update(cx, |composer, cx| composer.set_text(text, cx));
@@ -2062,12 +2991,15 @@ impl ChatView {
                     .extend(slash::from_pi(data, &self.workspace));
             }
             "get_entries" => {
+                self.branch_siblings = tree::compute_user_branch_siblings(data);
                 if let Some(jump) = self.jumping.take() {
                     let previous_len = self.rows.len();
                     match tree::jump_target(data, jump.kind, jump.from_end, &jump.text) {
                         Some(line) => self.navigate_to(&line, false),
-                        None => self
-                            .push_notice(Tone::Error, t!("chat-go-back-not-in-tree").to_string()),
+                        None => {
+                            self.pending_inline_resend = None;
+                            self.push_notice(Tone::Error, t!("chat-go-back-not-in-tree").to_string());
+                        }
                     }
                     self.sync_list(previous_len, Vec::new());
                 }
@@ -2224,6 +3156,9 @@ impl ChatView {
             if self.move_mention_highlight(delta, cx) {
                 return;
             }
+            if self.move_github_ref_highlight(delta, cx) {
+                return;
+            }
             cx.propagate();
             return;
         }
@@ -2250,6 +3185,10 @@ impl ChatView {
             self.accept_mention(index, cx);
             return;
         }
+        if let Some(&index) = self.github_ref_matches(cx).get(self.github_ref_highlight) {
+            self.accept_github_ref(index, cx);
+            return;
+        }
         cx.propagate();
     }
 
@@ -2262,6 +3201,12 @@ impl ChatView {
         }
         if !self.mention_matches(cx).is_empty() || self.mention_loading_visible(cx) {
             self.mention_dismissed = Some(self.composer.read(cx).text());
+            self.sync_composer_vertical_passthrough(cx);
+            cx.notify();
+            return;
+        }
+        if !self.github_ref_matches(cx).is_empty() || self.github_ref_loading_visible(cx) {
+            self.github_ref_dismissed = Some(self.composer.read(cx).text());
             self.sync_composer_vertical_passthrough(cx);
             cx.notify();
             return;
@@ -2390,6 +3335,10 @@ impl ChatView {
 
     /// Keeps the unsent text for the next time this session is opened.
     fn save_draft(&mut self, cx: &mut Context<Self>) {
+        // Sidecar threads are ephemeral and never overwrite main-session drafts.
+        if self.role != ChatRole::Main {
+            return;
+        }
         // An answer to a question and an old message brought back with Up are
         // not drafts.
         if self.composer_answers_dialog() || self.history_index.is_some() {
@@ -2445,9 +3394,13 @@ impl ChatView {
         }
     }
 
-    /// An extension waits for an answer here.
+    /// An extension dialog or a `pi-rs` permission approval waits for the user.
     pub fn asks(&self) -> bool {
-        self.dialog.is_some()
+        self.dialog.is_some() || !self.pending_permissions.is_empty()
+    }
+
+    pub fn pending_permission_count(&self) -> usize {
+        self.pending_permissions.len()
     }
 
     fn has_prompt_history(&self) -> bool {
@@ -2471,7 +3424,9 @@ impl ChatView {
     /// gets them at the first and last row, so a recalled multi-line message
     /// can still be walked line by line.
     fn sync_composer_vertical_passthrough(&mut self, cx: &mut Context<Self>) {
-        let menu_open = !self.slash_matches(cx).is_empty() || !self.mention_matches(cx).is_empty();
+        let menu_open = !self.slash_matches(cx).is_empty()
+            || !self.mention_matches(cx).is_empty()
+            || !self.github_ref_matches(cx).is_empty();
         let history = !menu_open && self.history_passthrough(cx);
         self.composer.update(cx, |composer, _| {
             composer.set_vertical_passthrough(menu_open);
@@ -2490,6 +3445,7 @@ impl ChatView {
     fn step_prompt_history(&mut self, delta: isize, cx: &mut Context<Self>) {
         if !self.slash_matches(cx).is_empty()
             || !self.mention_matches(cx).is_empty()
+            || !self.github_ref_matches(cx).is_empty()
             || self.tree.is_some()
             || self.model_picker.is_some()
             || self.dialog.is_some()
@@ -2677,14 +3633,14 @@ impl ChatView {
             *tokens_before = result["tokensBefore"].as_u64();
             *tokens_after = result["estimatedTokensAfter"].as_u64();
         }
-        self.list_state.splice(index..index + 1, 1);
+        self.splice_row(index);
         Some(index)
     }
 
     fn toggle_summary(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(Row::Summary { expanded, .. }) = self.rows.get_mut(row) {
             *expanded = !*expanded;
-            self.list_state.splice(row..row + 1, 1);
+            self.splice_row(row);
             cx.notify();
         }
     }
@@ -2692,7 +3648,23 @@ impl ChatView {
     /// Reloads the transcript after pi moved to another point or session.
     fn reload_transcript(&mut self, cx: &mut Context<Self>) {
         self.log_viewer = None;
+        self.inline_edit = None;
+        self.is_suspending = false;
+        self.is_suspended = false;
+        self.suspend_summary = None;
+        self.can_continue_stopped = false;
+        self.pending_recovery = None;
+        self.plan_ready = false;
+        self.post_turn_files.clear();
+        self.expanded_user_rows.clear();
+        self.expanded_user_contexts.clear();
+        self.expanded_turn_file_footers.clear();
+        self.expanded_codemode_lists.clear();
+        self.expanded_codemode_calls.clear();
+        self.expanded_codemode_scripts.clear();
+        self.expanded_codemode_outputs.clear();
         self.rows.clear();
+        self.fold_overrides.clear();
         self.tool_rows.clear();
         self.active_assistant = None;
         self.markdown_cache.clear();
@@ -2725,7 +3697,7 @@ impl ChatView {
             return;
         }
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.tree = Some(TreeView {
             lines: None,
             selected: 0,
@@ -2781,7 +3753,7 @@ impl ChatView {
             if view.preview_drag.is_some() {
                 cx.set_global(TreePreviewHeight(view.preview_height));
             }
-            window.focus(&self.composer.read(cx).focus_handle(cx));
+            window.focus(&self.composer.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -2894,6 +3866,49 @@ impl ChatView {
         }
         if !self.can_fork() {
             self.push_notice(Tone::Info, t!("chat-wait-to-move"));
+        } else if self.capabilities.navigate_tree {
+            // `pi-rs`'s native `navigate_tree` checks out *at* `entryId`. For a
+            // user message ("go back to this message and edit"), check out the
+            // anchor parent *before* that message so it is removed from the
+            // active branch instead of remaining as a dangling unanswered turn
+            // (which would trigger `canContinueStopped`). If the user message
+            // has no parent entry at all, fall back to `fork` (before it).
+            if line.kind == tree::NodeKind::User {
+                if let Some(anchor_id) = line.parent_id.as_deref() {
+                    match self.send(json!({
+                        "type": "navigate_tree",
+                        "entryId": anchor_id,
+                        "summarize": summarize,
+                    })) {
+                        Ok(id) => {
+                            self.navigating = Some((id, Some(line.text.clone())));
+                        }
+                        Err(error) => {
+                            self.pending_inline_resend = None;
+                            self.push_notice(Tone::Error, error);
+                        }
+                    }
+                } else {
+                    let edit = self.pending_inline_resend.is_none();
+                    self.forking = Some(Forking::Switching { edit });
+                    if let Err(error) = self.send(json!({ "type": "fork", "entryId": line.id })) {
+                        self.forking = None;
+                        self.pending_inline_resend = None;
+                        self.push_notice(Tone::Error, error);
+                    }
+                }
+            } else {
+                match self.send(json!({
+                    "type": "navigate_tree",
+                    "entryId": line.id,
+                    "summarize": summarize,
+                })) {
+                    Ok(id) => {
+                        self.navigating = Some((id, None));
+                    }
+                    Err(error) => self.push_notice(Tone::Error, error),
+                }
+            }
         } else if pi::bridge_extension().is_none() {
             self.push_notice(Tone::Error, t!("chat-move-needs-extension"));
         } else {
@@ -2943,7 +3958,14 @@ impl ChatView {
         }
         let same_kind = |row: &Row| match (kind, row) {
             (tree::NodeKind::User, Row::User { .. }) => true,
-            (tree::NodeKind::Assistant, Row::Assistant { text, .. }) => !text.trim().is_empty(),
+            (
+                tree::NodeKind::Assistant,
+                Row::Assistant {
+                    text,
+                    split_prelude,
+                    ..
+                },
+            ) => !split_prelude && !text.trim().is_empty(),
             _ => false,
         };
         let text = match &self.rows[row] {
@@ -3094,19 +4116,22 @@ impl ChatView {
             return;
         };
         if data["cancelled"].as_bool() == Some(true) {
+            self.pending_inline_resend = None;
             self.push_notice(Tone::Warning, t!("chat-fork-cancelled"));
             return;
         }
         // What was typed before stays with the session it was typed in.
         self.draft_owner = drafts::Owner::new_session(&self.workspace, &self.handle, cx);
-        let text = sessions::typed_text(data["text"].as_str().unwrap_or_default());
-        self.composer.update(cx, |composer, cx| {
-            if edit && !text.is_empty() {
-                composer.set_text(text, cx);
-            } else {
-                composer.clear(cx);
-            }
-        });
+        if self.pending_inline_resend.is_none() {
+            let text = sessions::typed_text(data["text"].as_str().unwrap_or_default());
+            self.composer.update(cx, |composer, cx| {
+                if edit && !text.is_empty() {
+                    composer.set_text(text, cx);
+                } else {
+                    composer.clear(cx);
+                }
+            });
+        }
         self.reload_transcript(cx);
     }
 
@@ -3118,7 +4143,20 @@ impl ChatView {
         {
             let open = thought_overrides.get(&thought).copied().unwrap_or(default);
             thought_overrides.insert(thought, !open);
-            self.list_state.splice(row..row + 1, 1);
+            self.splice_row(row);
+            cx.notify();
+        }
+    }
+
+    fn toggle_all_thoughts(&mut self, row: usize, count: usize, open: bool, cx: &mut Context<Self>) {
+        if let Some(Row::Assistant {
+            thought_overrides, ..
+        }) = self.rows.get_mut(row)
+        {
+            for position in 0..count {
+                thought_overrides.insert(position, !open);
+            }
+            self.splice_row(row);
             cx.notify();
         }
     }
@@ -3127,7 +4165,7 @@ impl ChatView {
     fn toggle_tool(&mut self, row: usize, open: bool, cx: &mut Context<Self>) {
         if let Some(Row::Tool { expanded, .. }) = self.rows.get_mut(row) {
             *expanded = Some(!open);
-            self.list_state.splice(row..row + 1, 1);
+            self.splice_row(row);
             cx.notify();
         }
     }
@@ -3202,7 +4240,7 @@ impl ChatView {
             }
             cx.notify();
         });
-        window.focus(&filter.read(cx).focus_handle(cx));
+        window.focus(&filter.read(cx).focus_handle(cx), cx);
         self.model_picker = Some(ModelPicker {
             filter,
             highlighted: self.current_model_index(cx).unwrap_or(0),
@@ -3229,8 +4267,9 @@ impl ChatView {
 
     fn close_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model_picker.take().is_some() {
+            self.model_provider_filter = None;
             self.picker_closed_at = Some(Instant::now());
-            window.focus(&self.composer_focus_handle(cx));
+            window.focus(&self.composer_focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -3244,7 +4283,12 @@ impl ChatView {
         self.available_models
             .iter()
             .flatten()
-            .filter(|model| model.matches(&query))
+            .filter(|model| {
+                self.model_provider_filter
+                    .as_ref()
+                    .is_none_or(|provider| &model.provider == provider)
+                    && model.matches(&query)
+            })
             .cloned()
             .collect()
     }
@@ -3302,13 +4346,32 @@ impl ChatView {
         let Some(index) = self.active_assistant else {
             return;
         };
-        // "start" only opens the stream; anything after it is output.
+        // Stamp on the first content event (never on stream open / metadata).
         if let Some((_, first_output @ None)) = &mut self.answer_clock
-            && event["type"] != "start"
+            && matches!(
+                event["type"].as_str(),
+                Some(
+                    "text_start"
+                        | "text_delta"
+                        | "text_end"
+                        | "thinking_start"
+                        | "thinking_delta"
+                        | "thinking_end"
+                        | "toolcall_start"
+                        | "toolcall_delta"
+                        | "toolcall_end"
+                )
+            )
         {
             *first_output = Some(Instant::now());
         }
-        let Some(Row::Assistant { text, thinking, .. }) = self.rows.get_mut(index) else {
+        let Some(Row::Assistant {
+            text,
+            thinking,
+            has_sibling_tool_call,
+            ..
+        }) = self.rows.get_mut(index)
+        else {
             return;
         };
         let delta = event["delta"].as_str().unwrap_or_default();
@@ -3319,6 +4382,9 @@ impl ChatView {
                 Some(block) => block.push_str(delta),
                 None => thinking.push(delta.to_string()),
             },
+            Some("toolcall_start" | "toolcall_end") => {
+                *has_sibling_tool_call = true;
+            }
             _ => return,
         }
         changed.push(index);
@@ -3331,43 +4397,101 @@ impl ChatView {
             return;
         };
         let clock = self.answer_clock.take();
+        let parsed = parse_assistant_message(message);
+        let live_clock = clock.map(|(started, first_output)| (started, first_output, Instant::now()));
+        let measured_speed =
+            AnswerMetrics::from_message(message, !parsed.thinking.is_empty(), live_clock);
+        if measured_speed.and_then(|m| m.rate()).is_some() {
+            self.last_speed = measured_speed;
+        }
+        let final_error = stop_error(message);
+
+        if !parsed.commentary_prelude.is_empty() && index + 1 == self.rows.len() {
+            let row_at = match self.rows.get_mut(index) {
+                Some(Row::Assistant {
+                    at,
+                    text,
+                    thinking,
+                    streaming,
+                    error,
+                    speed,
+                    phase,
+                    has_sibling_tool_call,
+                    stop_reason,
+                    split_prelude,
+                    ..
+                }) => {
+                    *text = parsed.commentary_prelude;
+                    if !parsed.thinking.is_empty() {
+                        *thinking = parsed.thinking;
+                    }
+                    *streaming = false;
+                    *error = None;
+                    *speed = None;
+                    *phase = Some(AssistantPhase::Commentary);
+                    *has_sibling_tool_call = parsed.has_sibling_tool_call;
+                    *stop_reason = parsed.stop_reason;
+                    *split_prelude = true;
+                    *at
+                }
+                _ => return,
+            };
+            self.rows.push(Row::Assistant {
+                at: row_at,
+                text: parsed.text,
+                thinking: Vec::new(),
+                streaming: false,
+                error: final_error,
+                thought_overrides: BTreeMap::new(),
+                speed: measured_speed,
+                phase: parsed.phase,
+                has_sibling_tool_call: parsed.has_sibling_tool_call,
+                stop_reason: parsed.stop_reason,
+                split_prelude: false,
+            });
+            changed.push(index);
+            changed.push(index + 1);
+            return;
+        }
+
         let Some(Row::Assistant {
             text,
             thinking,
             streaming,
             error,
             speed,
+            phase,
+            has_sibling_tool_call,
+            stop_reason,
             ..
         }) = self.rows.get_mut(index)
         else {
             return;
         };
-        let (final_text, final_thinking) = assistant_blocks(message);
-        if let Some((started, first_output)) = clock {
-            let usage = &message["usage"];
-            *speed = Speed::measure(
-                usage["output"].as_u64().unwrap_or_default(),
-                usage["reasoning"].as_u64().unwrap_or_default() > 0 && final_thinking.is_empty(),
-                started,
-                first_output,
-                Instant::now(),
-            );
-            if speed.is_some() {
-                self.last_speed = *speed;
-            }
+        *speed = measured_speed;
+        let combined_text = if parsed.commentary_prelude.is_empty() {
+            parsed.text
+        } else if parsed.text.is_empty() {
+            parsed.commentary_prelude
+        } else {
+            format!("{}\n\n{}", parsed.commentary_prelude, parsed.text)
+        };
+        if !combined_text.is_empty() || message["content"].is_array() {
+            *text = combined_text;
         }
-        if !final_text.is_empty() || message["content"].is_array() {
-            *text = final_text;
-        }
-        if !final_thinking.is_empty() {
-            *thinking = final_thinking;
+        if !parsed.thinking.is_empty() {
+            *thinking = parsed.thinking;
         }
         *streaming = false;
-        *error = stop_error(message);
+        *error = final_error;
+        *phase = parsed.phase;
+        *has_sibling_tool_call |= parsed.has_sibling_tool_call;
+        *stop_reason = parsed.stop_reason;
         changed.push(index);
     }
 
     fn finish_streaming(&mut self, changed: &mut Vec<usize>) {
+        self.request_started = None;
         self.answer_clock = None;
         if let Some(index) = self.active_assistant.take()
             && let Some(Row::Assistant { streaming, .. }) = self.rows.get_mut(index)
@@ -3409,7 +4533,28 @@ impl ChatView {
                     self.usage_extra = Some(extra);
                 }
             }
-            // Other statuses, setWidget, setTitle: no UI for them yet.
+            "setWidget" => {
+                let key = record["widgetKey"]
+                    .as_str()
+                    .or_else(|| record["key"].as_str())
+                    .unwrap_or_default()
+                    .trim();
+                if !key.is_empty() {
+                    let lines: Vec<String> = record["widgetLines"]
+                        .as_array()
+                        .or_else(|| record["lines"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    if lines.is_empty() {
+                        self.extension_widgets.remove(key);
+                    } else {
+                        self.extension_widgets.insert(key.to_string(), lines);
+                    }
+                }
+            }
+            // Other statuses and setTitle: no dedicated UI yet.
             _ => {}
         }
     }
@@ -3422,6 +4567,31 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.running = false;
+        self.pending_permissions.clear();
+        self.permission_picker_open = false;
+        self.permission_details_open = false;
+        self.permission_reject_reason_open = false;
+        self.is_suspending = false;
+        self.is_suspended = false;
+        self.suspend_summary = None;
+        self.can_continue_stopped = false;
+        self.steering_queue.clear();
+        self.follow_up_queue.clear();
+        self.plan_ready = false;
+        self.turn_modified_files.clear();
+        self.post_turn_files.clear();
+        self.pending_recovery = None;
+        self.extension_widgets.clear();
+        self.secondary_tray_expanded = false;
+        self.inspecting_context_id = None;
+        self.hovered_budget_category = None;
+        self.permission_trust_expanded = false;
+        self.model_provider_filter = None;
+        self.inline_edit = None;
+        self.pending_inline_resend = None;
+        self.checkpoint_restore = None;
+        self.lightbox_image = None;
+        self.lightbox_state = None;
         self.pending_prompt = false;
         self.finish_streaming(changed);
         changed.extend(interrupt_tools(&mut self.rows));
@@ -3467,6 +4637,9 @@ impl ChatView {
         if self.preparing {
             return Some(t!("remote-chat-sending"));
         }
+        if self.promoting_worktree {
+            return Some(t!("context-worktree-promoting"));
+        }
         if self.forking.is_some() {
             return Some(t!("chat-status-forking"));
         }
@@ -3508,11 +4681,102 @@ impl ChatView {
         })
     }
 
+    pub(super) fn effective_row_gutter(&self, settings: &crate::settings::Settings) -> Pixels {
+        if self.role != ChatRole::Main {
+            px(12.)
+        } else {
+            row_gutter(settings)
+        }
+    }
+
+    pub fn latest_assistant_reply_text(&self) -> Option<String> {
+        self.latest_assistant_reply()
+    }
+
+    pub fn session_info_snapshot(&self) -> crate::inspector::SessionInfoSnapshot {
+        let stats = self.usage_stats.clone().unwrap_or_default();
+        let budget_categories = stats
+            .context_budget
+            .as_ref()
+            .map(|b| {
+                b.categories
+                    .iter()
+                    .map(|c| (c.label(), c.tokens))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        let mut turns = 0usize;
+        let mut messages = 0usize;
+        let mut tool_calls = 0usize;
+        for row in &self.rows {
+            match row {
+                Row::User { .. } => {
+                    turns += 1;
+                    messages += 1;
+                }
+                Row::Assistant { .. } => messages += 1,
+                Row::Tool { .. } => tool_calls += 1,
+                _ => {}
+            }
+        }
+
+        let commands = self
+            .slash_commands
+            .iter()
+            .map(|cmd| crate::inspector::SessionCommandInfo {
+                name: cmd.name.to_string(),
+                description: cmd.description.to_string(),
+                is_skill: cmd.source == slash::Source::Skill,
+            })
+            .collect();
+
+        crate::inspector::SessionInfoSnapshot {
+            title: self.title(),
+            workspace: self.workspace.clone(),
+            session_file: self.session_file.clone(),
+            status: self.status(),
+            model_label: self.model_label(),
+            thinking_level: self.thinking_level.clone(),
+            permission_label: self.current_permission_mode().title(),
+            pending_permissions: self.pending_permissions.len(),
+            context_tokens: stats.context_tokens,
+            context_window: stats.context_window,
+            input_tokens: stats.input,
+            output_tokens: stats.output,
+            cache_read_tokens: stats.cache_read,
+            cache_write_tokens: stats.cache_write,
+            cost: stats.cost,
+            budget_categories,
+            turns,
+            messages,
+            tool_calls,
+            capabilities: vec![
+                ("Permissions", self.capabilities.permissions),
+                ("Cooperative Suspend", self.capabilities.suspend),
+                ("Workspace Context", self.capabilities.workspace),
+                ("Session Inspect", self.capabilities.session_inspect),
+                ("Tree Navigation", self.capabilities.navigate_tree),
+            ],
+            commands,
+        }
+    }
+
     pub fn model_label(&self) -> String {
         match (&self.model, &self.thinking_level) {
             (Some(model), Some(level)) => format!("{} · {level}", model.name),
             (Some(model), None) => model.name.to_string(),
             _ => t!("chat-model"),
+        }
+    }
+
+    /// Clean, compact model name for the composer chip: strips verbose plan /
+    /// billing suffixes (`· Ark Agent Plan`, `0.6x`) while the full name and
+    /// effort level stay in the tooltip.
+    pub(super) fn compact_model_label(&self) -> String {
+        match &self.model {
+            Some(model) => compact_model_name(&model.name),
+            None => t!("chat-model"),
         }
     }
 
@@ -3532,67 +4796,383 @@ impl ChatView {
             Connection::Failed(message) | Connection::Exited(message) => message.clone(),
             Connection::Ready(_) => return None,
         };
-        let colors = cx.theme().colors.clone();
+        let chat = cx.entity().downgrade();
         Some(
-            h_flex()
-                .items_start()
-                .gap(px(8.))
+            div()
                 .mx(px(16.))
                 .mt(px(12.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.error.opacity(0.4))
-                .bg(colors.error_background)
                 .child(
-                    div()
-                        .pt(px(2.))
-                        .child(Icon::new(IconName::Warning).color(Color::Error)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap(px(8.))
-                        .child(Label::new(message).size(LabelSize::Small))
+                    gpuicn::alert::Alert::new("chat-connection-alert")
+                        .variant(gpuicn::alert::AlertVariant::Destructive)
+                        .description(message)
                         .child(
-                            h_flex().child(
-                                Button::new("restart-pi", t!("chat-restart-pi"))
-                                    .icon(IconName::Refresh)
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                            gpuicn::Button::new("restart-pi")
+                                .variant(gpuicn::ButtonVariant::Outline)
+                                .size(gpuicn::ButtonSize::Sm)
+                                .label(t!("chat-restart-pi"))
+                                .on_click(move |_, _, cx| {
+                                    let _ = chat.update(cx, |this, cx| {
                                         if remote_path::is_remote(&this.workspace) {
-                                            // The session went on without this
-                                            // window before pi ended.
                                             let installation = this.installation.clone();
                                             this.restart(installation, cx);
                                         } else {
                                             this.start_process(cx);
                                         }
-                                    })),
-                            ),
+                                    });
+                                }),
                         ),
                 )
                 .into_any_element(),
         )
     }
 
-    fn render_row(
+    fn render_display_item(
         &mut self,
-        index: usize,
+        display_index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(item) = self.display_items.get(display_index).cloned() else {
+            return div().into_any_element();
+        };
+        let is_last = display_index + 1 == self.display_items.len();
+        let rendered = match item {
+            folding::DisplayItem::Row(index) => {
+                let hide_thinking = display_index > 0
+                    && matches!(
+                        self.display_items.get(display_index - 1),
+                        Some(folding::DisplayItem::Group(prev))
+                            if prev.trailing_thought_row == Some(index)
+                    );
+                self.render_row(index, hide_thinking, window, cx)
+            }
+            folding::DisplayItem::Group(group) => self.render_work_group(group, window, cx),
+        };
+        if is_last {
+            div().w_full().pb(px(6.)).child(rendered).into_any_element()
+        } else {
+            rendered
+        }
+    }
+
+    fn render_work_group(
+        &mut self,
+        group: folding::WorkGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let default_open = details_expanded(cx);
+        let open = self
+            .fold_overrides
+            .get(&group.anchor)
+            .copied()
+            .unwrap_or(default_open || group.live);
+        let anchor = group.anchor;
+        let wall_ms = match (group.live, group.started_at, group.settled_at) {
+            (true, Some(start), _) => u64::try_from(now_ms() - start).unwrap_or(0),
+            (false, Some(start), Some(end)) => u64::try_from(end - start).unwrap_or(0),
+            _ => 0,
+        };
+        let elapsed_ms = if wall_ms > 0 {
+            wall_ms
+        } else {
+            group.duration_ms
+        };
+
+        let header: AnyElement = if group.turn_summary && !group.live {
+            // Pie `headerStyle: "turnSummary"` — quiet duration disclosure right
+            // above the completed final answer (`用时 1分钟 39秒 >` / `Worked for 1m 39s >`).
+            let title = narrator::turn_fold_summary_title(
+                group.thinking_only,
+                (elapsed_ms >= 500).then_some(elapsed_ms),
+                group.step_count,
+            );
+            h_flex()
+                .w_full()
+                .child(
+                    h_flex()
+                        .id(("work-group-header", anchor))
+                        .gap(px(5.))
+                        .h(ui_px(24., cx))
+                        .px(px(4.))
+                        .mx(px(-4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.ghost_element_hover))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_group(anchor, open, cx)),
+                        )
+                        .child(
+                            Label::new(title)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        )
+                        .child(
+                            div().flex_none().child(
+                                Icon::new(if open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(IconSize::XSmall)
+                                .color(Color::Placeholder),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let include_thinking = crate::settings::Settings::get(cx).thinking_display
+                != crate::settings::ThinkingDisplayMode::Hidden;
+            let summary = narrator::summarize_work_group(
+                &self.rows,
+                &group,
+                &self.workspace,
+                include_thinking,
+            );
+            let duration_label = (elapsed_ms >= 800)
+                .then(|| narrator::format_compact_duration(elapsed_ms));
+            let diff_badge = summary.diff_stats.map(|stats| {
+                self.render_diff_stats_badge(
+                    ("work-group-diff", anchor).into(),
+                    stats,
+                    summary.diff_paths.clone(),
+                    None,
+                    cx,
+                )
+            });
+            let badge = render_focus_badge(
+                summary.icon,
+                group.live,
+                group.failed_count > 0,
+                &colors,
+                cx,
+            );
+
+            let title_el: AnyElement = if group.live {
+                let live_file_icon = summary
+                    .file_icon_path
+                    .as_deref()
+                    .map(|p| crate::ui::file_icon::icon_name_for_path(p))
+                    .or_else(|| first_inline_file_icon(&summary.title));
+                let label = LoadingLabel::new(summary.title)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate();
+                match live_file_icon {
+                    Some(stem) => h_flex()
+                        .gap(px(4.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .child(FileTypeIcon::from_stem(stem).size(IconSize::XSmall))
+                        .child(div().min_w(px(0.)).overflow_hidden().child(label))
+                        .into_any_element(),
+                    None => label.into_any_element(),
+                }
+            } else {
+                let inline = render_inline_file_preview(
+                    &summary.title,
+                    Color::Muted,
+                    FontWeight::NORMAL,
+                );
+                if first_inline_file_icon(&summary.title).is_none()
+                    && let Some(path) = summary.file_icon_path.as_deref()
+                {
+                    h_flex()
+                        .gap(px(4.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .child(FileTypeIcon::from_path(path).size(IconSize::XSmall))
+                        .child(inline)
+                        .into_any_element()
+                } else {
+                    inline
+                }
+            };
+
+            h_flex()
+                .id(("work-group-header", anchor))
+                .w_full()
+                .gap(px(7.))
+                .h(ui_px(28., cx))
+                .px(px(4.))
+                .mx(px(-4.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.ghost_element_hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(anchor, open, cx)))
+                .child(badge)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_shrink(1.)
+                        .overflow_hidden()
+                        .child(title_el),
+                )
+                .when_some(summary.subtitle, |this, subtitle| {
+                    this.child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_shrink(2.)
+                            .overflow_hidden()
+                            .child(render_inline_file_preview(
+                                &format!("· {subtitle}"),
+                                Color::Placeholder,
+                                FontWeight::NORMAL,
+                            )),
+                    )
+                })
+                .when_some(duration_label, |this, dur| {
+                    this.child(
+                        div().flex_none().child(
+                            Label::new(dur)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        ),
+                    )
+                })
+                .child(
+                    div().flex_none().child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::XSmall)
+                        .color(Color::Placeholder),
+                    ),
+                )
+                .when(group.failed_count > 0, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(999.))
+                            .bg(colors.error_background)
+                            .text_size(ui_px(10.5, cx))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors.error)
+                            .child(t!("chat-group-failed", count = group.failed_count)),
+                    )
+                })
+                .child(div().flex_1())
+                .children(diff_badge)
+                .into_any_element()
+        };
+
+        let mut members: Vec<AnyElement> = if open {
+            group
+                .members
+                .iter()
+                .filter_map(|&member_index| {
+                    let is_commentary = matches!(
+                        self.rows.get(member_index),
+                        Some(Row::Assistant { text, .. }) if !text.trim().is_empty()
+                    );
+                    let member = self.render_row_body(member_index, false, window, cx)?;
+                    Some(
+                        div()
+                            .py(px(if is_commentary { 4. } else { 2. }))
+                            .child(member)
+                            .into_any_element(),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if open
+            && let Some(thought_row) = group.trailing_thought_row
+            && let Some(trailing) = self.render_row_thinking_only(thought_row, window, cx)
+        {
+            members.push(div().py(px(2.)).child(trailing).into_any_element());
+        }
+
+        div()
+            .id(("work-group", anchor))
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(self.effective_row_gutter(crate::settings::Settings::get(cx)))
+            .py(px(4.))
+            .child(
+                div()
+                    .w_full()
+                    .when_some(
+                        crate::settings::Settings::get(cx).content_max_width,
+                        |this, width| this.max_w(px(width)),
+                    )
+                    .child(header)
+                    .when(open && !members.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .ml(px(7.))
+                                .pl(px(12.))
+                                .mt(px(4.))
+                                .border_l_1()
+                                .border_color(colors.border_variant)
+                                .children(members),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Renders only the thinking blocks of a completed `Row::Assistant` whose
+    /// thinking was absorbed into the preceding expanded `WorkGroup`.
+    fn render_row_thinking_only(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(Row::Assistant {
+            thinking,
+            thought_overrides,
+            ..
+        }) = self.rows.get(index)
+        else {
+            return None;
+        };
+        let thinking_mode = crate::settings::Settings::get(cx).thinking_display;
+        if thinking_mode == crate::settings::ThinkingDisplayMode::Hidden {
+            return None;
+        }
+        let thoughts = split_thoughts(thinking);
+        if thoughts.is_empty() {
+            return None;
+        }
+        let default_open = details_expanded(cx)
+            || thinking_mode == crate::settings::ThinkingDisplayMode::Expanded;
+        Some(self.render_thoughts(
+            index,
+            &thoughts,
+            thought_overrides,
+            default_open,
+            false,
+            window,
+            cx,
+        ))
+    }
+
+    fn render_row_body(
+        &mut self,
+        index: usize,
+        hide_thinking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if let Some(find) = &mut self.find {
             find.drawn.push(index);
         }
-        let Some(row) = self.rows.get(index) else {
-            return div().into_any_element();
-        };
+        let row = self.rows.get(index)?;
         let colors = cx.theme().colors.clone();
         let answer = match row {
-            Row::Assistant { text, .. } if !text.is_empty() => {
-                Some(cached_answer(&mut self.markdown_cache, index, text).clone())
+            Row::Assistant {
+                text, streaming, ..
+            } if !text.is_empty() => {
+                Some(cached_answer(&mut self.markdown_cache, index, text, *streaming).clone())
             }
             _ => None,
         };
@@ -3606,93 +5186,7 @@ impl ChatView {
                 steering,
                 images,
                 ..
-            } => v_flex()
-                .gap(px(4.))
-                .when(*steering, |this| {
-                    this.child(
-                        h_flex()
-                            .gap(px(4.))
-                            .child(
-                                Icon::new(IconName::ArrowUp)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Accent),
-                            )
-                            .child(
-                                Label::new(t!("chat-steering-message"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Accent),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.panel_background)
-                        .map(|this| {
-                            // The skills the message loads are shown by name;
-                            // their instructions are for pi, not for reading.
-                            let (skills, body) = sessions::split_skill_blocks(text);
-                            this.when(!skills.is_empty(), |this| {
-                                this.child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .gap(px(4.))
-                                        .when(!body.is_empty(), |this| this.mb(px(6.)))
-                                        .children(skills.iter().map(|skill| {
-                                            h_flex()
-                                                .h(ui_px(20., cx))
-                                                .px(px(6.))
-                                                .gap(px(4.))
-                                                .rounded(px(4.))
-                                                .border_1()
-                                                .border_color(colors.border_variant)
-                                                .bg(colors.element_background)
-                                                .child(
-                                                    Icon::new(IconName::Sparkle)
-                                                        .size(IconSize::XSmall)
-                                                        .color(Color::Muted),
-                                                )
-                                                .child(
-                                                    Label::new(skill.to_string())
-                                                        .size(LabelSize::XSmall)
-                                                        .color(Color::Muted),
-                                                )
-                                        })),
-                                )
-                            })
-                            .when(!body.is_empty(), |this| {
-                                let display = attachments::display_text(body);
-                                let mention_color = cx.theme().colors.text_accent;
-                                let spans = mention::find_mentions(&display)
-                                    .into_iter()
-                                    .map(|range| {
-                                        let token = display[range.clone()].to_string();
-                                        (
-                                            range,
-                                            crate::selectable::SpanStyle {
-                                                color: Some(mention_color),
-                                                background: Some(mention_color.opacity(0.12)),
-                                                mention: Some(token.into()),
-                                                ..Default::default()
-                                            },
-                                        )
-                                    })
-                                    .collect();
-                                this.child(
-                                    SelectableText::new(key("user"), display, &self.selection)
-                                        .spans(spans),
-                                )
-                            })
-                        }),
-                )
-                .when(!images.is_empty(), |this| {
-                    this.child(thumbnails(index, images, &colors))
-                })
-                .into_any_element(),
+            } => self.render_user_row(index, text, *steering, images, window, cx),
             Row::Assistant {
                 text,
                 thinking,
@@ -3701,32 +5195,52 @@ impl ChatView {
                 thought_overrides,
                 ..
             } => {
-                let thoughts = split_thoughts(thinking);
+                let thinking_mode = crate::settings::Settings::get(cx).thinking_display;
+                let thoughts = if hide_thinking
+                    || thinking_mode == crate::settings::ThinkingDisplayMode::Hidden
+                {
+                    Vec::new()
+                } else {
+                    split_thoughts(thinking)
+                };
                 if text.is_empty() && thoughts.is_empty() && error.is_none() {
                     // Nothing to show yet; the activity line says what pi is doing.
-                    return div().into_any_element();
+                    return None;
                 }
                 let thinking_live = *streaming && text.is_empty();
-                v_flex()
-                    .gap(px(8.))
+                let thinking_default_open = default_open
+                    || thinking_mode == crate::settings::ThinkingDisplayMode::Expanded;
+                let has_after_thoughts = answer.is_some() || error.is_some();
+                let has_error = error.is_some();
+                div()
+                    .w_full()
                     .when(!thoughts.is_empty(), |this| {
-                        this.child(self.render_thoughts(
-                            index,
-                            &thoughts,
-                            thought_overrides,
-                            default_open,
-                            thinking_live,
-                            cx,
-                        ))
+                        this.child(
+                            div()
+                                .when(has_after_thoughts, |d| d.mb(px(6.)))
+                                .child(self.render_thoughts(
+                                    index,
+                                    &thoughts,
+                                    thought_overrides,
+                                    thinking_default_open,
+                                    thinking_live,
+                                    window,
+                                    cx,
+                                )),
+                        )
                     })
                     .when_some(answer, |this, blocks| {
-                        this.child(markdown::render(
-                            &format!("{index}:md"),
-                            blocks,
-                            &self.selection,
-                            window,
-                            cx,
-                        ))
+                        this.child(
+                            div()
+                                .when(has_error, |d| d.mb(px(6.)))
+                                .child(markdown::render(
+                                    &format!("{index}:md"),
+                                    blocks,
+                                    &self.selection,
+                                    window,
+                                    cx,
+                                )),
+                        )
                     })
                     .when_some(error.clone(), |this, error| {
                         this.child(
@@ -3752,191 +5266,7 @@ impl ChatView {
                     })
                     .into_any_element()
             }
-            Row::Tool {
-                name,
-                detail,
-                call,
-                file,
-                status,
-                output,
-                images,
-                expanded,
-                view,
-                log,
-                links,
-            } => {
-                let session_links = self.render_session_links(index, links, cx);
-                let plugin_view = view
-                    .as_ref()
-                    .map(|call_id| self.render_plugin_view(call_id, name, cx));
-                let plugin_prompt = self.render_plugin_prompt(index, window, cx);
-                // The diff of a finished edit says the same, only better.
-                let has_call =
-                    !call.text.is_empty() && (name != "edit" || *status != ToolStatus::Done);
-                let has_output = !output.is_empty() || !images.is_empty();
-                let has_details = has_call || has_output;
-                let running = *status == ToolStatus::Running;
-                // Output streams in open, unless the user closed this row.
-                let open = expanded.unwrap_or(default_open || (running && !output.is_empty()))
-                    && has_details;
-                let timing = match (running, log.started, log.duration_ms) {
-                    (true, Some(started), _) => Some(format!("{} s", started.elapsed().as_secs())),
-                    (false, _, Some(ms)) => Some(format_duration(ms)),
-                    _ => None,
-                };
-                let log_button = (!log.text.is_empty() || log.file.is_some()).then(|| {
-                    IconButton::new(("tool-log", index), IconName::Terminal)
-                        .size(ButtonSize::Compact)
-                        .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::text(if running {
-                            t!("chat-live-log")
-                        } else {
-                            t!("chat-full-log")
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_log(index, log_viewer::LogPart::Output, window, cx)
-                        }))
-                });
-                let status_icon = match status {
-                    ToolStatus::Running => Spinner::new()
-                        .size(IconSize::XSmall)
-                        .color(Color::Accent)
-                        .into_any_element(),
-                    ToolStatus::Done => Icon::new(IconName::Check)
-                        .size(IconSize::XSmall)
-                        .color(Color::Success)
-                        .into_any_element(),
-                    ToolStatus::Failed => Icon::new(IconName::Close)
-                        .size(IconSize::XSmall)
-                        .color(Color::Error)
-                        .into_any_element(),
-                };
-                v_flex()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(colors.border_variant)
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .h(ui_px(28., cx))
-                            .pl(px(8.))
-                            .pr(px(4.))
-                            .bg(colors.panel_background)
-                            .child(status_icon)
-                            .child(
-                                Icon::new(tool_icon(name))
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(name.clone())
-                                    .size(LabelSize::Small)
-                                    .weight(FontWeight::MEDIUM),
-                            )
-                            .child({
-                                let label = Label::new(attachments::display_text(detail))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .monospace()
-                                    .truncate();
-                                let header = h_flex().flex_1().min_w(px(0.)).h_full();
-                                match file.clone() {
-                                    // Only the path is clickable, not the
-                                    // room right of it.
-                                    Some(file) => header
-                                        .child(
-                                            div()
-                                                .id(("tool-path", index))
-                                                .min_w(px(0.))
-                                                // The hover background reaches past
-                                                // the text without moving it.
-                                                .mx(px(-3.))
-                                                .px(px(3.))
-                                                .rounded(px(3.))
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(colors.ghost_element_hover))
-                                                .tooltip(Tooltip::text(t!("chat-open-file")))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.open_file_target(file.clone(), cx)
-                                                }))
-                                                .child(label),
-                                        )
-                                        .into_any_element(),
-                                    // A click on a command shows all of it.
-                                    None if has_details => header
-                                        .id(("tool-header", index))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_tool(index, open, cx)
-                                        }))
-                                        .child(label)
-                                        .into_any_element(),
-                                    None => header.child(label).into_any_element(),
-                                }
-                            })
-                            .when_some(timing, |this, timing| {
-                                this.child(
-                                    Label::new(timing)
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Placeholder),
-                                )
-                            })
-                            .children(log_button)
-                            .when(has_details, |this| {
-                                this.child(disclosure_button(
-                                    ("tool-disclosure", index),
-                                    open,
-                                    if has_call {
-                                        Disclosed::Details
-                                    } else {
-                                        Disclosed::Output
-                                    },
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.toggle_tool(index, open, cx)
-                                    }),
-                                ))
-                            }),
-                    )
-                    .when(open && has_call, |this| {
-                        this.child(self.render_tool_call(index, call, &colors, cx))
-                    })
-                    .when(open && has_output, |this| {
-                        let spans = tool_output_spans(name, detail, output, &colors);
-                        let base_color = if spans.is_empty() {
-                            Color::Muted
-                        } else {
-                            Color::Default
-                        };
-                        this.child(
-                            div()
-                                .px(px(8.))
-                                .py(px(6.))
-                                .border_t_1()
-                                .border_color(colors.border_variant)
-                                .child(
-                                    SelectableText::new(
-                                        key("output"),
-                                        SharedString::from(output.clone()),
-                                        &self.selection,
-                                    )
-                                    .spans(spans)
-                                    .size(LabelSize::XSmall)
-                                    .color(base_color)
-                                    .monospace(),
-                                )
-                                .when(!images.is_empty(), |this| {
-                                    this.child(
-                                        div().pt(px(6.)).child(thumbnails(index, images, &colors)),
-                                    )
-                                }),
-                        )
-                    })
-                    .children(session_links)
-                    .children(plugin_prompt)
-                    .children(plugin_view)
-                    .into_any_element()
-            }
+            Row::Tool { .. } => return self.render_tool_row(index, window, cx),
             Row::Summary {
                 kind,
                 state,
@@ -4069,88 +5399,38 @@ impl ChatView {
                     .into_any_element()
             }
         };
+        Some(content)
+    }
 
-        let forkable = !matches!(
-            row,
-            Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_)
-        ) && self.can_fork();
-        let sent_at = match row {
-            Row::User { at, .. } | Row::Assistant { at, .. } => *at,
-            _ => None,
+    fn render_row(
+        &mut self,
+        index: usize,
+        hide_thinking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(content) = self.render_row_body(index, hide_thinking, window, cx) else {
+            return div().into_any_element();
         };
-        let speed = match row {
-            Row::Assistant { speed, .. } => *speed,
-            _ => None,
+        let Some(row) = self.rows.get(index) else {
+            return div().into_any_element();
         };
-        let fork_tooltip = if matches!(row, Row::User { .. }) {
-            t!("chat-fork-from-this-message")
-        } else {
-            t!("chat-fork-after-this-turn")
-        };
-        // Only where a fork is possible: both need pi idle.
-        let jump = self.jump_kind(index).filter(|_| forkable);
-        let copyable = match row {
-            Row::Assistant { text, .. } => !text.is_empty(),
-            Row::User { text, .. } => !text.is_empty(),
-            _ => false,
-        };
-        // The copy button sits in the time pill: the right gutter belongs
-        // to the scrollbar, which takes the pointer there.
-        let copy_message = copyable.then(|| {
-            div()
-                .id(("copy-message", index))
-                .flex()
-                .items_center()
-                .justify_center()
-                .h_full()
-                // A button the size of its icon's row: scales with the pill.
-                .w(ui_px(20., cx))
-                .map(|this| match sent_at {
-                    Some(_) => this
-                        .rounded_r(px(4.))
-                        .border_l_1()
-                        .border_color(colors.border_variant),
-                    None => this.rounded(px(4.)),
-                })
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.ghost_element_hover))
-                .active(|style| style.bg(colors.ghost_element_active))
-                .tooltip(Tooltip::text(t!("chat-copy-message")))
-                // Keep focus where it is (e.g. in the composer), like other buttons.
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let text = match this.rows.get(index) {
-                        Some(Row::Assistant { text, .. }) => text.clone(),
-                        Some(Row::User { text, .. }) => {
-                            attachments::display_text(&sessions::typed_text(text))
-                        }
-                        _ => return,
-                    };
-                    crate::platform::write_clipboard(cx, text);
-                }))
-                .child(
-                    Icon::new(IconName::Copy)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-        });
-        // Assistant rows have no card padding to clear the pill's overhang,
-        // so reserve the 8 px the cards use.
-        let has_pill = sent_at.is_some() || copy_message.is_some();
-        let pill_space = if has_pill && matches!(row, Row::Assistant { .. }) {
-            ui_px(8., cx)
-        } else {
-            px(0.)
-        };
+
+        let is_user = matches!(row, Row::User { .. });
+        let is_assistant = matches!(row, Row::Assistant { .. });
+        let turn_files = is_assistant
+            .then(|| self.render_turn_files_footer(index, cx))
+            .flatten();
+        let action_footer = self.render_row_action_footer(index, cx);
+
         div()
             .id(("row", index))
             .group(ROW_GROUP)
             .w_full()
             .flex()
             .justify_center()
-            .px(row_gutter(crate::settings::Settings::get(cx)))
-            .py(px(6.))
+            .px(self.effective_row_gutter(crate::settings::Settings::get(cx)))
+            .py(px(if is_user || is_assistant { 5. } else { 3. }))
             .child(
                 div()
                     .relative()
@@ -4159,106 +5439,16 @@ impl ChatView {
                         crate::settings::Settings::get(cx).content_max_width,
                         |this, width| this.max_w(px(width)),
                     )
-                    .pt(pill_space)
                     .child(content)
-                    .when(has_pill, |this| {
-                        // A small pill on the row's top edge, like a chat app's
-                        // hover toolbar; the full date is in its tooltip.
-                        this.child(
-                            h_flex()
-                                .absolute()
-                                // Astride the row's top edge at every scale.
-                                .top(ui_px(-11., cx))
-                                .right(px(8.))
-                                .h(ui_px(17., cx))
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(colors.border_variant)
-                                .bg(colors.editor_background)
-                                .opacity(0.)
-                                .group_hover(ROW_GROUP, |style| style.opacity(1.))
-                                // A press on the pill does not start a selection
-                                // in the text line under it.
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .when_some(sent_at, |this, at| {
-                                    this.child(
-                                        div()
-                                            .id(("time", index))
-                                            .px(px(6.))
-                                            // An answer also says how fast it was written.
-                                            .tooltip(Tooltip::text(match speed {
-                                                Some(speed) => format!(
-                                                    "{} · {}",
-                                                    format_time(at, true),
-                                                    speed.detail()
-                                                ),
-                                                None => format_time(at, true),
-                                            }))
-                                            .child(
-                                                Label::new(match speed {
-                                                    Some(speed) => format!(
-                                                        "{} · {}",
-                                                        format_time(at, false),
-                                                        speed.label()
-                                                    ),
-                                                    None => format_time(at, false),
-                                                })
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
-                                            ),
-                                    )
-                                })
-                                .children(copy_message),
-                        )
-                    })
-                    .when(forkable, |this| {
-                        // In the row's left gutter, which is part of the row's
-                        // hover area, so the button stays while the pointer moves to it.
-                        let settings = crate::settings::Settings::get(cx);
-                        // Level with the first text line, which the pill's space moves down.
-                        let top = pill_space + fork_buttons_top(jump.is_some(), settings);
-                        let left = fork_buttons_left(settings);
-                        this.child(
-                            v_flex()
-                                .absolute()
-                                .top(top)
-                                .left(left)
-                                .opacity(0.)
-                                .group_hover(ROW_GROUP, |style| style.opacity(1.))
-                                .child(
-                                    IconButton::new(("fork", index), IconName::Fork)
-                                        .size(ButtonSize::Compact)
-                                        .icon_size(IconSize::XSmall)
-                                        .tooltip(Tooltip::text(fork_tooltip))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.fork_from_row(index, cx)
-                                        })),
-                                )
-                                .when_some(jump, |this, kind| {
-                                    this.child(
-                                        IconButton::new(("jump", index), IconName::Rewind)
-                                            .size(ButtonSize::Compact)
-                                            .icon_size(IconSize::XSmall)
-                                            .tooltip(Tooltip::text(
-                                                if kind == tree::NodeKind::User {
-                                                    t!("chat-go-back-to-message")
-                                                } else {
-                                                    t!("chat-go-back-to-this-answer")
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.jump_to_row(index, cx)
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
+                    .children(turn_files)
+                    .children(action_footer),
             )
             .into_any_element()
     }
 
-    /// One line per thought with a disclosure button on the right; an open
-    /// thought shows its full text once (the preview is not repeated).
+    /// Pie-style borderless Thought disclosure rows: collapsed multi-step thoughts
+    /// compress into `Thought · N steps · Heading 1 · Heading 2 >`, while single
+    /// or expanded thoughts reveal calm indented reasoning prose.
     fn render_thoughts(
         &self,
         row: usize,
@@ -4266,77 +5456,255 @@ impl ChatView {
         overrides: &BTreeMap<usize, bool>,
         default_open: bool,
         thinking_live: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let last = thoughts.len() - 1;
-        let items = thoughts.iter().enumerate().map(|(position, thought)| {
-            let expandable = thought.is_expandable();
-            let open = expandable && overrides.get(&position).copied().unwrap_or(default_open);
-            let live = thinking_live && position == last;
-
-            let content = if open {
-                v_flex()
-                    .gap(px(2.))
-                    .when_some(thought.title.clone(), |this, title| {
-                        this.child(
-                            Label::new(title)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .weight(FontWeight::MEDIUM),
-                        )
-                    })
-                    .child(
-                        SelectableText::new(
-                            format!("{row}:thought:{position}"),
-                            SharedString::from(thought.body.clone()),
-                            &self.selection,
-                        )
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .italic(),
-                    )
-                    .into_any_element()
-            } else if live {
-                LoadingLabel::new(thought.preview())
-                    .size(LabelSize::Small)
-                    .into_any_element()
-            } else {
-                Label::new(thought.preview())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .italic()
-                    .truncate()
-                    .into_any_element()
-            };
-
-            h_flex()
-                .items_start()
-                .gap(px(4.))
-                .child(div().flex_1().min_w(px(0.)).py(px(2.)).child(content))
-                .when(expandable, |this| {
-                    this.child(disclosure_button(
-                        ("thought-disclosure", position),
-                        open,
-                        Disclosed::Thought,
-                        cx.listener(move |this, _, _, cx| this.toggle_thought(row, position, cx)),
-                    ))
-                })
+        let count = thoughts.len();
+        let any_open = (0..count).any(|position| {
+            thoughts[position].is_expandable()
+                && overrides.get(&position).copied().unwrap_or(default_open)
         });
 
-        v_flex()
-            .gap(px(2.))
-            .pl(px(10.))
-            .border_l_1()
-            .border_color(colors.border_variant)
-            .children(items)
-            .into_any_element()
+        if !thinking_live && count >= 2 && !any_open {
+            let joined = thoughts
+                .iter()
+                .map(|thought| thought.preview(false))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            return h_flex()
+                .id(("thought-summary", row))
+                .w_full()
+                .gap(px(5.))
+                .h(ui_px(24., cx))
+                .px(px(4.))
+                .mx(px(-4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.ghost_element_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_all_thoughts(row, count, false, cx)
+                }))
+                .child(
+                    Icon::new(IconName::Thought)
+                        .size(IconSize::XSmall)
+                        .color(Color::Placeholder),
+                )
+                .child(
+                    div().flex_none().child(
+                        Label::new(t!("chat-thought-label"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(colors.element_background)
+                        .text_size(ui_px(10.5, cx))
+                        .text_color(colors.text_muted)
+                        .child(t!("chat-thought-steps", count = count)),
+                )
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(
+                    render_inline_file_preview(&joined, Color::Placeholder, FontWeight::NORMAL),
+                ))
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::XSmall)
+                        .color(Color::Placeholder),
+                )
+                .into_any_element();
+        }
+
+        let last = count - 1;
+        let items: Vec<AnyElement> = thoughts
+            .iter()
+            .enumerate()
+            .map(|(position, thought)| {
+                let expandable = thought.is_expandable();
+                let open = expandable && overrides.get(&position).copied().unwrap_or(default_open);
+                let live = thinking_live && position == last;
+                let preview = thought.preview(live);
+
+                let preview_el: AnyElement = if live && !open {
+                    let icon = first_inline_file_icon(&preview);
+                    let label = LoadingLabel::new(preview)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate();
+                    match icon {
+                        Some(stem) => h_flex()
+                            .gap(px(4.))
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(FileTypeIcon::from_stem(stem).size(IconSize::XSmall))
+                            .child(div().min_w(px(0.)).overflow_hidden().child(label))
+                            .into_any_element(),
+                        None => label.into_any_element(),
+                    }
+                } else {
+                    render_inline_file_preview(&preview, Color::Placeholder, FontWeight::NORMAL)
+                };
+
+                let header = h_flex()
+                    .id(ElementId::Name(
+                        format!("thought-header:{row}:{position}").into(),
+                    ))
+                    .w_full()
+                    .gap(px(5.))
+                    .h(ui_px(24., cx))
+                    .px(px(4.))
+                    .mx(px(-4.))
+                    .rounded(px(6.))
+                    .when(expandable, |this| {
+                        this.cursor_pointer()
+                            .hover(|style| style.bg(colors.ghost_element_hover))
+                            .tooltip(Tooltip::text(if open {
+                                t!("chat-hide-thought")
+                            } else {
+                                t!("chat-show-thought")
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_thought(row, position, cx)
+                            }))
+                    })
+                    .child(
+                        Icon::new(IconName::Thought)
+                            .size(IconSize::XSmall)
+                            .color(if live {
+                                Color::Muted
+                            } else {
+                                Color::Placeholder
+                            }),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Label::new(t!("chat-thought-label"))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Label::new("·")
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(preview_el))
+                    .when(expandable, |this| {
+                        this.child(
+                            Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(IconSize::XSmall)
+                            .color(Color::Placeholder),
+                        )
+                    });
+
+                let expanded_body = open.then(|| {
+                    let doc = if live {
+                        markdown::Document::new_streaming(&thought.body)
+                    } else {
+                        markdown::Document::new(&thought.body)
+                    };
+                    let rendered = markdown::render_thought(
+                        &format!("{row}:thought:{position}"),
+                        doc,
+                        &self.selection,
+                        window,
+                        cx,
+                    );
+                    v_flex()
+                        .ml(px(7.))
+                        .pl(px(10.))
+                        .py(px(4.))
+                        .gap(px(3.))
+                        .border_l_1()
+                        .border_color(colors.border_variant)
+                        .when_some(thought.title.clone(), |this, title| {
+                            this.child(render_inline_file_preview(
+                                &title,
+                                Color::Muted,
+                                FontWeight::SEMIBOLD,
+                            ))
+                        })
+                        .child(rendered)
+                });
+
+                v_flex()
+                    .gap(px(2.))
+                    .child(header)
+                    .children(expanded_body)
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex().gap(px(2.)).children(items).into_any_element()
     }
 
     fn render_model_picker(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let models = self.filtered_models(cx);
         let highlighted = picker.highlighted.min(models.len().saturating_sub(1));
+
+        // Build provider filter pills when models span more than one provider.
+        let mut provider_counts: BTreeMap<SharedString, usize> = BTreeMap::new();
+        for model in self.available_models.iter().flatten() {
+            *provider_counts.entry(model.provider.clone()).or_default() += 1;
+        }
+        let provider_pills = (provider_counts.len() > 1).then(|| {
+            let total: usize = provider_counts.values().sum();
+            let active_all = self.model_provider_filter.is_none();
+            h_flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .px(px(8.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .child(
+                    Button::new(
+                        "model-provider-all",
+                        format!("{} ({total})", t!("model-provider-all")),
+                    )
+                    .size(ButtonSize::Compact)
+                    .toggle_state(active_all)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model_provider_filter = None;
+                        if let Some(picker) = &mut this.model_picker {
+                            picker.highlighted = 0;
+                            picker.scroll_to_highlight = true;
+                        }
+                        cx.notify();
+                    })),
+                )
+                .children(provider_counts.into_iter().enumerate().map(
+                    |(idx, (provider, count))| {
+                        let selected = self.model_provider_filter.as_ref() == Some(&provider);
+                        let provider_click = provider.clone();
+                        Button::new(
+                            ("model-provider-pill", idx),
+                            format!("{provider} ({count})"),
+                        )
+                        .size(ButtonSize::Compact)
+                        .toggle_state(selected)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.model_provider_filter = Some(provider_click.clone());
+                            if let Some(picker) = &mut this.model_picker {
+                                picker.highlighted = 0;
+                                picker.scroll_to_highlight = true;
+                            }
+                            cx.notify();
+                        }))
+                    },
+                ))
+        });
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut highlighted_child = 0;
@@ -4435,17 +5803,15 @@ impl ChatView {
         };
 
         let current_level = self.thinking_level.clone().unwrap_or_default();
-        v_flex()
-            .id("model-picker")
-            .key_context(MODEL_PICKER_CONTEXT)
-            .w(px(380.))
-            .mb(px(6.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .occlude()
+        gpuicn::theme::primitives::surface::popover(
+            v_flex()
+                .id("model-picker")
+                .key_context(MODEL_PICKER_CONTEXT)
+                .w(px(380.))
+                .mb(px(6.))
+                .occlude(),
+            cx.ui_theme(),
+        )
             .on_action(cx.listener(Self::confirm_model))
             .on_action(cx.listener(Self::dismiss_model_picker))
             .on_action(
@@ -4463,34 +5829,82 @@ impl ChatView {
                     .border_color(colors.border_variant)
                     .child(picker.filter.clone()),
             )
+            .children(provider_pills)
             .child(body)
             .when(self.thinking_levels.len() > 1, |this| {
                 this.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .px(px(8.))
-                        .py(px(6.))
+                    v_flex()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(8.))
                         .border_t_1()
                         .border_color(colors.border_variant)
                         .child(
-                            div().mr(px(4.)).child(
-                                Label::new(t!("chat-thinking-level"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
+                            h_flex()
+                                .w_full()
+                                .gap(px(6.))
+                                .child(
+                                    Label::new(t!("chat-thinking-level"))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                                .child(div().flex_1())
+                                .child(render_thinking_bars(
+                                    self.thinking_level.as_deref(),
+                                    &colors,
+                                    cx,
+                                )),
                         )
-                        .children(self.thinking_levels.iter().enumerate().map(
-                            |(position, level)| {
-                                let level = level.clone();
-                                Button::new(("thinking-level", position), level.clone())
-                                    .size(ButtonSize::Compact)
-                                    .toggle_state(current_level == level.as_ref())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_thinking_level(level.clone(), cx)
-                                    }))
-                            },
-                        )),
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .p(px(2.))
+                                .gap(px(2.))
+                                .rounded(px(6.))
+                                .bg(colors.panel_background)
+                                .border_1()
+                                .border_color(colors.border_variant)
+                                .children(self.thinking_levels.iter().enumerate().map(
+                                    |(position, level)| {
+                                        let active = current_level == level.as_ref();
+                                        let (_, tint) =
+                                            thinking_intensity(Some(level.as_ref()), &colors);
+                                        let level_click = level.clone();
+                                        h_flex()
+                                            .id(("thinking-level", position))
+                                            .flex_1()
+                                            .justify_center()
+                                            .h(ui_px(22., cx))
+                                            .px(px(5.))
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .when(active, |this| {
+                                                this.bg(tint.opacity(0.16))
+                                                    .border_1()
+                                                    .border_color(tint.opacity(0.4))
+                                            })
+                                            .hover(|style| style.bg(colors.element_hover))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_thinking_level(level_click.clone(), cx)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(ui_px(11., cx))
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if active {
+                                                        tint
+                                                    } else {
+                                                        colors.text_muted
+                                                    })
+                                                    .child(level.clone()),
+                                            )
+                                    },
+                                )),
+                        ),
                 )
             })
             .into_any_element()
@@ -4499,9 +5913,10 @@ impl ChatView {
     fn render_model_chip(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let open = self.model_picker.is_some();
+        let show_bars = self.thinking_level.is_some();
         let chip = h_flex()
             .id("model-chip")
-            .gap(px(4.))
+            .gap(px(5.))
             .h(ui_px(22., cx))
             .px(px(6.))
             .min_w(px(0.))
@@ -4515,12 +5930,22 @@ impl ChatView {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_model_picker(&ToggleModelPicker, window, cx)
             }))
-            .tooltip(Tooltip::with_keys(t!("chat-change-model"), "⌘⇧M"))
+            .tooltip(Tooltip::with_keys(
+                format!("{} — {}", t!("chat-change-model"), self.model_label()),
+                "⌘⇧M",
+            ))
             .when(self.switching_model, |this| {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
             })
+            .when(show_bars && !self.switching_model, |this| {
+                this.child(render_thinking_bars(
+                    self.thinking_level.as_deref(),
+                    &colors,
+                    cx,
+                ))
+            })
             .child(
-                Label::new(self.model_label())
+                Label::new(self.compact_model_label())
                     .size(LabelSize::XSmall)
                     .color(Color::Muted)
                     .truncate(),
@@ -4546,7 +5971,7 @@ impl ChatView {
                     div().absolute().top_0().left_0().child(
                         deferred(
                             anchored()
-                                .anchor(Corner::BottomLeft)
+                                .anchor(Anchor::BottomLeft)
                                 .snap_to_window_with_margin(px(8.))
                                 .child(picker),
                         )
@@ -4557,200 +5982,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        let ready = matches!(self.connection, Connection::Ready(_));
-        let composer_focus = self.composer.read(cx).focus_handle(cx);
-        let focused = composer_focus.is_focused(window);
-        let slash_matches = self.slash_matches(cx);
-        let slash_menu =
-            (!slash_matches.is_empty()).then(|| self.render_slash_menu(&slash_matches, cx));
-        let mention_menu = if slash_menu.is_none() {
-            let mention_matches = self.mention_matches(cx);
-            let loading = self.mention_loading_visible(cx);
-            (!mention_matches.is_empty() || loading)
-                .then(|| self.render_mention_menu(&mention_matches, loading, cx))
-        } else {
-            None
-        };
-        let menu_open = slash_menu.is_some() || mention_menu.is_some();
-        let history_active = !menu_open && self.history_passthrough(cx);
-        // Opening a dialog, the tree or the model picker turns history off too.
-        self.composer.update(cx, |composer, _| {
-            composer.set_edge_passthrough(history_active)
-        });
-        let has_text = !self.composer.read(cx).text().trim().is_empty();
-
-        // Fixed height, so the list does not jump when activity appears.
-        let activity_line = h_flex()
-            .h(ui_px(22., cx))
-            .gap(px(6.))
-            .when_some(self.activity(), |this, activity| {
-                this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
-                    .child(LoadingLabel::new(activity).size(LabelSize::Small))
-            })
-            .when(self.running, |this| {
-                this.child(div().flex_1()).child(
-                    h_flex()
-                        .gap(px(4.))
-                        .child(
-                            Label::new(t!("chat-to-stop"))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
-                        .child(KeyHint::new("Esc")),
-                )
-            });
-
-        let send_tooltip = if self.running {
-            t!("chat-steer-the-run")
-        } else {
-            t!("chat-send")
-        };
-        let plugin_buttons: Vec<AnyElement> = {
-            let registry = self.plugins.read(cx);
-            registry
-                .composer_commands()
-                .map(|command| {
-                    let active = registry.is_command_active(&command.id);
-                    let tooltip = Tooltip::with_optional_keys(
-                        command.title.clone(),
-                        command
-                            .keybinding
-                            .as_deref()
-                            .map(|keys| plugins::display_keys(keys).into()),
-                    );
-                    let command_id = command.id.clone();
-                    IconButton::new(
-                        ElementId::Name(format!("plugin-command:{}", command.id).into()),
-                        command.icon,
-                    )
-                    .size(ButtonSize::Medium)
-                    .when(active, |this| {
-                        this.style(ButtonStyle::Tinted(TintColor::Error))
-                    })
-                    .tooltip(tooltip)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.run_plugin_command(&command_id, cx)),
-                    )
-                    .into_any_element()
-                })
-                .collect()
-        };
-
-        let actions = h_flex()
-            .gap(px(4.))
-            .children(plugin_buttons)
-            .when(self.running, |this| {
-                this.child(
-                    IconButton::new("stop-run", IconName::Stop)
-                        .style(ButtonStyle::Tinted(TintColor::Error))
-                        .size(ButtonSize::Medium)
-                        .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::with_keys(t!("chat-stop"), "Esc"))
-                        .on_click(cx.listener(|this, _, _, cx| this.request_abort(cx))),
-                )
-            })
-            .child(
-                IconButton::new("send", IconName::ArrowUp)
-                    .style(if has_text && ready {
-                        ButtonStyle::Tinted(TintColor::Accent)
-                    } else {
-                        ButtonStyle::Filled
-                    })
-                    .size(ButtonSize::Medium)
-                    .disabled(!has_text || !ready)
-                    .loading(self.pending_prompt && !self.running)
-                    .tooltip(Tooltip::with_keys(send_tooltip, "Enter"))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx))),
-            );
-
-        div()
-            .flex_none()
-            .w_full()
-            .flex()
-            .justify_center()
-            .px(px(20.))
-            .pt(px(2.))
-            .pb(px(14.))
-            .child(
-                v_flex()
-                    .w_full()
-                    .when_some(
-                        crate::settings::Settings::get(cx).content_max_width,
-                        |this, width| this.max_w(px(width)),
-                    )
-                    .gap(px(6.))
-                    .child(activity_line)
-                    .child(
-                        v_flex()
-                            .relative()
-                            .when(menu_open, |this| this.key_context(SLASH_CONTEXT))
-                            .when(history_active, |this| this.key_context(HISTORY_CONTEXT))
-                            // Files dropped from Finder become chips, like pasted ones.
-                            .on_drop(cx.listener(
-                                |this, paths: &gpui::ExternalPaths, window, cx| {
-                                    let paths = paths.paths().to_vec();
-                                    this.composer.update(cx, |composer, cx| {
-                                        composer.attach_paths(&paths, cx)
-                                    });
-                                    window.focus(&this.composer.read(cx).focus_handle(cx));
-                                },
-                            ))
-                            .drag_over::<gpui::ExternalPaths>({
-                                let border = colors.text_accent;
-                                move |style, _, _, _| style.border_color(border)
-                            })
-                            .children(slash_menu)
-                            .children(mention_menu)
-                            .w_full()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(if focused {
-                                colors.border_focused
-                            } else {
-                                colors.border
-                            })
-                            .bg(colors.panel_background)
-                            .when(!ready, |this| this.opacity(0.6))
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                window.focus(&composer_focus);
-                                cx.stop_propagation();
-                            })
-                            .child(self.composer.clone())
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .px(px(8.))
-                                    .pb(px(6.))
-                                    .child(
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .gap(px(2.))
-                                            .child(self.render_model_chip(cx))
-                                            .children(self.render_usage_ring(cx))
-                                            .child(
-                                                IconButton::new("compact", IconName::Compact)
-                                                    .icon_size(IconSize::Small)
-                                                    .disabled(!self.can_compact())
-                                                    .loading(self.compacting)
-                                                    .tooltip(Tooltip::with_keys(
-                                                        t!("chat-compact-context"),
-                                                        "⌘⇧C",
-                                                    ))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.compact(&Compact, window, cx)
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(actions),
-                            ),
-                    ),
-            )
-    }
+    // `render_composer` lives in `src/chat/composer.rs`.
 }
 
 impl Focusable for ChatView {
@@ -4777,77 +6009,175 @@ impl Render for ChatView {
         }
         self.find_before_render(window, cx);
         self.focus_pending_dialog(window, cx);
+        let checkpoint_open = self.checkpoint_restore.is_some();
+        if checkpoint_open != self.checkpoint_dialog_handle.is_open() {
+            if checkpoint_open {
+                self.checkpoint_dialog_handle.open(window, cx);
+            } else {
+                self.checkpoint_dialog_handle.close(window, cx);
+            }
+        }
+        let annotation_open = self.quick_annotation.is_some();
+        if annotation_open != self.annotation_dialog_handle.is_open() {
+            if annotation_open {
+                self.annotation_dialog_handle.open(window, cx);
+            } else {
+                self.annotation_dialog_handle.close(window, cx);
+            }
+        }
+        self.focus_pending_quick_annotation(window, cx);
         self.focus_new_prompt(window, cx);
         self.sync_plugin_view_focus(window, cx);
         let colors = cx.theme().colors.clone();
-        let body = if self.rows.is_empty() {
-            let content = match &self.connection {
-                Connection::Ready(_) if self.loading_history => v_flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(Spinner::new().size(IconSize::Large).color(Color::Muted))
-                    .child(LoadingLabel::new(t!("chat-loading-session-history"))),
-                Connection::Ready(_) => v_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::new(IconName::Sparkle)
-                            .size(IconSize::Large)
-                            .color(Color::Placeholder),
-                    )
-                    .child(Label::new(t!("chat-ready")).color(Color::Muted))
-                    .child(
-                        Label::new(t!("chat-empty-hint"))
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    ),
-                Connection::Failed(_) | Connection::Exited(_) => v_flex(),
-            };
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(content)
-                .into_any_element()
-        } else {
-            div()
-                .relative()
+        let is_landing = self.is_empty_landing();
+        let composer_el = self.render_composer(window, cx);
+        let main_content: AnyElement = if is_landing {
+            v_flex()
                 .flex_1()
                 .min_h(px(0.))
-                .child(
-                    list(
-                        self.list_state.clone(),
-                        cx.processor(|this, index, window, cx| this.render_row(index, window, cx)),
-                    )
-                    .size_full(),
+                .w_full()
+                .justify_center()
+                .items_center()
+                .child(self.render_landing_hero(cx))
+                .child(composer_el)
+                .into_any_element()
+        } else {
+            let body: AnyElement = if self.rows.is_empty() {
+                let content = match &self.connection {
+                    Connection::Ready(_) if self.loading_history => v_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(Spinner::new().size(IconSize::Large).color(Color::Muted))
+                        .child(LoadingLabel::new(t!("chat-loading-session-history"))),
+                    Connection::Ready(_) if self.promoting_worktree => v_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(Spinner::new().size(IconSize::Large).color(Color::Accent))
+                        .child(LoadingLabel::new(t!("context-worktree-promoting"))),
+                    Connection::Ready(_) if self.role != ChatRole::Main => {
+                        use gpuicn::empty::{
+                            Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+                            EmptyTitle,
+                        };
+                        v_flex().child(
+                            Empty::new().header(
+                                EmptyHeader::new()
+                                    .media(
+                                        EmptyMedia::new()
+                                            .with_variant(EmptyMediaVariant::Icon)
+                                            .child(
+                                                Icon::new(IconName::Sparkle)
+                                                    .size(IconSize::Medium)
+                                                    .color(Color::Accent),
+                                            ),
+                                    )
+                                    .title(EmptyTitle::new().child(t!("panel-sidecar")))
+                                    .description(
+                                        EmptyDescription::new().child(t!("sidecar-empty-hint")),
+                                    ),
+                            ),
+                        )
+                    }
+                    _ => v_flex(),
+                };
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(content)
+                    .into_any_element()
+            } else {
+                let jump_to_latest = self.render_jump_to_latest(window, cx);
+                let minimap = (self.role == ChatRole::Main)
+                    .then(|| self.render_turn_minimap(window, cx))
+                    .flatten();
+                let width_cell = self.transcript_pane_width.clone();
+                let width_probe = gpui::canvas(
+                    move |bounds, _, _| {
+                        width_cell.set(f32::from(bounds.size.width));
+                    },
+                    |_, _, _, _| {},
                 )
-                .child(Scrollbar::new("chat-scrollbar", self.list_state.clone()))
-                .children(self.render_find_bar(cx))
-                .when(self.selection.read(cx).markdown_menu().is_some(), |this| {
-                    // Keep trackpad momentum from moving the row behind the open menu.
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(0.));
+                let fade_bg = colors.editor_background;
+                let fade_sample = gpuicn::theme::presence(
+                    "chat-bottom-fade-presence",
+                    self.distance_from_bottom() > px(2.),
+                    window,
+                    cx,
+                );
+                let bottom_fade = fade_sample.should_render().then(|| {
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(ui_px(32., cx))
+                        .opacity(fade_sample.progress)
+                        .bg(gpui::linear_gradient(
+                            180.,
+                            gpui::linear_color_stop(fade_bg.opacity(0.), 0.),
+                            gpui::linear_color_stop(fade_bg, 1.),
+                        ))
+                });
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(width_probe)
+                    .child(
+                        list(
+                            self.list_state.clone(),
+                            cx.processor(|this, index, window, cx| {
+                                this.render_display_item(index, window, cx)
+                            }),
+                        )
+                        .size_full(),
                     )
-                })
+                    .children(bottom_fade)
+                    .child(Scrollbar::new("chat-scrollbar", self.list_state.clone()))
+                    .children(minimap)
+                    .children(self.render_find_bar(cx))
+                    .children(jump_to_latest)
+                    .when(self.selection.read(cx).markdown_menu().is_some(), |this| {
+                        // Keep trackpad momentum from moving the row behind the open menu.
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .on_scroll(|_, _, cx| cx.stop_propagation()),
+                        )
+                    })
+                    .into_any_element()
+            };
+            v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(body)
+                .child(composer_el)
                 .into_any_element()
         };
 
         // Spinners and loading labels only move while pi is busy.
         let animating = self.running
             || self.pending_prompt
+            || self.promoting_worktree
             || self.loading_history
             || self.switching_model
             || self.compacting
             || self.navigating.is_some()
             || self.forking.is_some()
             || self.tree.as_ref().is_some_and(|view| view.lines.is_none())
-            || self.mention_loading_visible(cx);
+            || self.mention_loading_visible(cx)
+            || self.github_ref_loading_visible(cx);
         self.animation.set_active(animating, cx);
         // The picker scrolled to its highlight during this render's layout.
         if let Some(picker) = &mut self.model_picker {
@@ -4862,6 +6192,10 @@ impl Render for ChatView {
         }
         let tree_overlay = self.tree.as_ref().map(|view| self.render_tree(view, cx));
         let log_overlay = self.render_log_viewer(cx);
+        let checkpoint_overlay = self.render_checkpoint_restore_overlay(window, cx);
+        let lightbox_overlay = self.render_lightbox(window, cx);
+        let selection_bar = self.render_selection_floating_bar(cx);
+        let quick_annotation_overlay = self.render_quick_annotation_overlay(window, cx);
 
         let key_context = if self.dialog_takes_keys() {
             format!("{KEY_CONTEXT} {}", dialog::DIALOG_CONTEXT)
@@ -4877,6 +6211,10 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::dialog_confirm))
             .on_action(cx.listener(Self::release_plugin_view))
             .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.handle_permission_quick_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 // Only while the card has the keys, not while typing in the composer.
                 if this.focus_handle.is_focused(window) {
                     this.dialog_key_down(event, cx);
@@ -4902,7 +6240,14 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::history_up))
             .on_action(cx.listener(Self::history_down))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_follow_up))
             .on_action(cx.listener(Self::cancel_run))
+            .on_action(cx.listener(Self::pause_run))
+            .on_action(cx.listener(Self::force_abort))
+            .on_action(cx.listener(Self::toggle_permission_picker))
+            .on_action(cx.listener(Self::approve_once_shortcut))
+            .on_action(cx.listener(Self::approve_session_shortcut))
+            .on_action(cx.listener(Self::reject_permission_shortcut))
             .on_action(cx.listener(Self::toggle_model_picker))
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(Self::open_find))
@@ -4922,11 +6267,15 @@ impl Render for ChatView {
             // size itself, and interface text here has sizes of its own.
             .text_size(px(crate::settings::Settings::get(cx).agent_font_size))
             .line_height(px(crate::settings::Settings::get(cx).agent_line_height()))
+            .children(self.render_sidecar_header(cx))
             .children(self.render_connection_banner(cx))
-            .child(body)
-            .child(self.render_composer(window, cx))
+            .child(main_content)
             .children(tree_overlay)
             .children(log_overlay)
+            .child(checkpoint_overlay)
+            .children(lightbox_overlay)
+            .children(selection_bar)
+            .child(quick_annotation_overlay)
     }
 }
 
@@ -4938,9 +6287,9 @@ async fn pump_events(
     while let Some(first) = receiver.next().await {
         let mut batch = vec![first];
         while batch.len() < MAX_RECORDS_PER_UPDATE {
-            match receiver.try_next() {
-                Ok(Some(message)) => batch.push(message),
-                _ => break,
+            match receiver.try_recv() {
+                Ok(message) => batch.push(message),
+                Err(_) => break,
             }
         }
         if this
@@ -4950,6 +6299,248 @@ async fn pump_events(
             return;
         }
     }
+}
+
+/// Trims verbose plan/billing metadata from a model display name for the
+/// compact composer chip (e.g. `deepseek-v4.1-flash-1214 0.6x · Ark Agent Plan`
+/// -> `deepseek-v4.1-flash-1214`).
+fn compact_model_name(raw: &str) -> String {
+    let head = raw.split(" · ").next().unwrap_or(raw).trim();
+    let head = head.split(" | ").next().unwrap_or(head).trim();
+    // Strip trailing pricing multiplier token like `0.6x`, `1x`, `2.5x`.
+    let cleaned = match head.rsplit_once(' ') {
+        Some((prefix, tail))
+            if tail.ends_with('x')
+                && tail.len() >= 2
+                && tail[..tail.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.') =>
+        {
+            prefix.trim_end()
+        }
+        _ => head,
+    };
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Maps a thinking/effort level name to a 0..=4 bar count and restrained
+/// accent tint (avoiding red so high effort never clashes with permission risk
+/// or error indicators).
+fn thinking_intensity(level: Option<&str>, colors: &crate::ui::ThemeColors) -> (u8, gpui::Hsla) {
+    match level
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "off" | "none" => (0, colors.text_muted),
+        "minimal" | "low" => (1, colors.text_muted),
+        "medium" | "med" => (2, colors.text_accent.opacity(0.72)),
+        "high" => (3, colors.text_accent.opacity(0.88)),
+        "xhigh" | "max" | "ultra" => (4, colors.text_accent),
+        _ => (2, colors.text_accent.opacity(0.72)),
+    }
+}
+
+/// Scans a compact single-line preview string (e.g. collapsed `Thought` or
+/// `WorkGroup` title/subtitle) for backtick-wrapped or bare file references,
+/// returning `(byte_range, display_text, icon_stem)` in source order.
+fn preview_file_ref_spans(text: &str) -> Vec<(std::ops::Range<usize>, &str, &'static str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        if let Some(rel_tick) = text[cursor..].find('`') {
+            let tick_start = cursor + rel_tick;
+            if tick_start > cursor {
+                for (r, _, stem) in markdown::find_inline_file_refs_in_prose(&text[cursor..tick_start]) {
+                    let abs = (cursor + r.start)..(cursor + r.end);
+                    out.push((abs.clone(), &text[abs], stem));
+                }
+            }
+            if let Some(close_rel) = text[tick_start + 1..].find('`') {
+                let inner_start = tick_start + 1;
+                let inner_end = inner_start + close_rel;
+                let inner = &text[inner_start..inner_end];
+                if crate::ui::file_icon::looks_like_file_ref(inner) {
+                    let stem = crate::ui::file_icon::icon_name_for_path(inner);
+                    out.push((tick_start..inner_end + 1, inner.trim(), stem));
+                }
+                cursor = inner_end + 1;
+                continue;
+            }
+            cursor = tick_start + 1;
+            continue;
+        }
+        for (r, _, stem) in markdown::find_inline_file_refs_in_prose(&text[cursor..]) {
+            let abs = (cursor + r.start)..(cursor + r.end);
+            out.push((abs.clone(), &text[abs], stem));
+        }
+        break;
+    }
+    out
+}
+
+fn first_inline_file_icon(text: &str) -> Option<&'static str> {
+    preview_file_ref_spans(text).first().map(|&(_, _, stem)| stem)
+}
+
+/// Renders a single-line header/preview string with inline `FileTypeIcon`
+/// glyphs directly in front of any referenced file names while letting the
+/// enclosing row handle click-to-toggle without swallowing pointer events.
+fn render_inline_file_preview(text: &str, color: Color, weight: FontWeight) -> AnyElement {
+    let refs = preview_file_ref_spans(text);
+    if refs.is_empty() {
+        return Label::new(text.to_string())
+            .size(LabelSize::Small)
+            .color(color)
+            .weight(weight)
+            .truncate()
+            .into_any_element();
+    }
+    let mut row = h_flex().gap(px(3.)).min_w(px(0.)).overflow_hidden();
+    let mut cursor = 0;
+    for (idx, (range, display, stem)) in refs.iter().enumerate() {
+        if range.start > cursor {
+            let chunk = text[cursor..range.start].trim_matches(' ');
+            if !chunk.is_empty() {
+                row = row.child(
+                    div().flex_none().child(
+                        Label::new(chunk.to_string())
+                            .size(LabelSize::Small)
+                            .color(color)
+                            .weight(weight),
+                    ),
+                );
+            }
+        }
+        let is_last_token = idx + 1 == refs.len() && text[range.end..].trim().is_empty();
+        let file_chip = h_flex()
+            .gap(px(3.))
+            .min_w(px(0.))
+            .when(!is_last_token, |this| this.flex_none())
+            .child(FileTypeIcon::from_stem(*stem).size(IconSize::XSmall))
+            .child(
+                div().min_w(px(0.)).child(
+                    Label::new((*display).to_string())
+                        .size(LabelSize::Small)
+                        .color(color)
+                        .weight(weight)
+                        .truncate(),
+                ),
+            );
+        row = row.child(file_chip);
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        let tail = text[cursor..].trim_start_matches(' ');
+        if !tail.is_empty() {
+            row = row.child(
+                div().min_w(px(0.)).overflow_hidden().child(
+                    Label::new(tail.to_string())
+                        .size(LabelSize::Small)
+                        .color(color)
+                        .weight(weight)
+                        .truncate(),
+                ),
+            );
+        }
+    }
+    row.into_any_element()
+}
+
+/// Pie-style tinted 22px rounded square icon badge for folded work-group headers.
+fn render_focus_badge(
+    icon: narrator::FocusIcon,
+    live: bool,
+    failed: bool,
+    colors: &crate::ui::ThemeColors,
+    cx: &App,
+) -> AnyElement {
+    let icon_name = match icon {
+        narrator::FocusIcon::Thinking => IconName::Lightbulb,
+        narrator::FocusIcon::Edit => IconName::Pencil,
+        narrator::FocusIcon::Read => IconName::File,
+        narrator::FocusIcon::Command | narrator::FocusIcon::Script => IconName::Terminal,
+        narrator::FocusIcon::Search => IconName::Search,
+        narrator::FocusIcon::Tool => IconName::Tool,
+    };
+    let (bg, border, icon_color) = if failed {
+        (
+            colors.error.opacity(0.10),
+            colors.error.opacity(0.32),
+            Color::Error,
+        )
+    } else {
+        match icon {
+            narrator::FocusIcon::Thinking => (
+                colors.warning.opacity(if live { 0.14 } else { 0.09 }),
+                colors.warning.opacity(if live { 0.42 } else { 0.28 }),
+                Color::Warning,
+            ),
+            narrator::FocusIcon::Edit | narrator::FocusIcon::Search => (
+                colors.info.opacity(if live { 0.14 } else { 0.08 }),
+                colors.info.opacity(if live { 0.36 } else { 0.24 }),
+                Color::Accent,
+            ),
+            narrator::FocusIcon::Command
+            | narrator::FocusIcon::Script
+            | narrator::FocusIcon::Read
+            | narrator::FocusIcon::Tool => (
+                colors.element_background,
+                if live {
+                    colors.border_focused.opacity(0.45)
+                } else {
+                    colors.border_variant
+                },
+                Color::Muted,
+            ),
+        }
+    };
+
+    h_flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(ui_px(22., cx))
+        .h(ui_px(22., cx))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .child(Icon::new(icon_name).size(IconSize::XSmall).color(icon_color))
+        .into_any_element()
+}
+
+/// 4-bar ascending cognitive intensity indicator (`▁▃▅▇`) matching Pie's Effort bars.
+fn render_thinking_bars(
+    level: Option<&str>,
+    colors: &crate::ui::ThemeColors,
+    cx: &App,
+) -> AnyElement {
+    let (active_bars, tint) = thinking_intensity(level, colors);
+    let heights = [4., 6., 8., 10.];
+    h_flex()
+        .items_end()
+        .gap(px(1.5))
+        .h(ui_px(11., cx))
+        .children(heights.into_iter().enumerate().map(|(idx, height)| {
+            let filled = (idx as u8) < active_bars;
+            div()
+                .w(px(2.5))
+                .h(ui_px(height, cx))
+                .rounded(px(1.))
+                .bg(if filled {
+                    tint
+                } else {
+                    colors.border
+                })
+        }))
+        .into_any_element()
 }
 
 fn now_ms() -> i64 {
@@ -5019,21 +6610,62 @@ fn history_rows(
                 })
             }
             "assistant" => {
-                let (text, thinking) = assistant_blocks(message);
+                let parsed = parse_assistant_message(message);
                 let error = stop_error(message);
-                if !text.is_empty() || !thinking.is_empty() || error.is_some() {
+                let at = message["timestamp"].as_i64();
+                let metrics =
+                    AnswerMetrics::from_message(message, !parsed.thinking.is_empty(), None);
+                let mut unattached_metrics = metrics;
+                if !parsed.commentary_prelude.is_empty() {
+                    unattached_metrics = None;
+                    let has_tail = !parsed.text.is_empty() || error.is_some();
                     rows.push(Row::Assistant {
-                        at: message["timestamp"].as_i64(),
-                        text,
-                        thinking,
+                        at,
+                        text: parsed.commentary_prelude,
+                        thinking: parsed.thinking,
+                        streaming: false,
+                        error: None,
+                        thought_overrides: BTreeMap::new(),
+                        speed: if has_tail { None } else { metrics },
+                        phase: Some(AssistantPhase::Commentary),
+                        has_sibling_tool_call: parsed.has_sibling_tool_call,
+                        stop_reason: parsed.stop_reason,
+                        split_prelude: true,
+                    });
+                    if has_tail {
+                        rows.push(Row::Assistant {
+                            at,
+                            text: parsed.text,
+                            thinking: Vec::new(),
+                            streaming: false,
+                            error,
+                            thought_overrides: BTreeMap::new(),
+                            speed: metrics,
+                            phase: parsed.phase,
+                            has_sibling_tool_call: parsed.has_sibling_tool_call,
+                            stop_reason: parsed.stop_reason,
+                            split_prelude: false,
+                        });
+                    }
+                } else if !parsed.text.is_empty() || !parsed.thinking.is_empty() || error.is_some()
+                {
+                    unattached_metrics = None;
+                    rows.push(Row::Assistant {
+                        at,
+                        text: parsed.text,
+                        thinking: parsed.thinking,
                         streaming: false,
                         error,
                         thought_overrides: BTreeMap::new(),
-                        speed: None,
+                        speed: metrics,
+                        phase: parsed.phase,
+                        has_sibling_tool_call: parsed.has_sibling_tool_call,
+                        stop_reason: parsed.stop_reason,
+                        split_prelude: false,
                     });
                 }
                 for block in message["content"].as_array().into_iter().flatten() {
-                    if block["type"] != "toolCall" {
+                    if !matches!(block["type"].as_str(), Some("toolCall" | "tool_call")) {
                         continue;
                     }
                     let name = block["name"].as_str().unwrap_or("tool").to_string();
@@ -5047,14 +6679,17 @@ fn history_rows(
                         ),
                         file: FileTarget::from_tool(&name, &block["arguments"]),
                         call: ToolCall::new(&name, &block["arguments"]),
+                        detail: tool_detail_for(&name, &block["arguments"]),
                         name,
-                        detail: tool_detail(&block["arguments"]),
                         status: ToolStatus::Running,
                         output: String::new(),
                         images: Vec::new(),
                         expanded: None,
                         view: None,
-                        log: ToolLog::default(),
+                        log: Box::new(ToolLog::default()),
+                        diff_stats: None,
+                        codemode_details: None,
+                        assistant_speed: unattached_metrics.take(),
                     });
                     if let Some(id) = block["id"].as_str() {
                         tool_rows.insert(id.to_string(), rows.len() - 1);
@@ -5074,6 +6709,8 @@ fn history_rows(
                         images,
                         log,
                         links,
+                        diff_stats,
+                        codemode_details,
                         ..
                     }) = rows.get_mut(index)
                 {
@@ -5092,12 +6729,23 @@ fn history_rows(
                         file.set_changed_line(&message["details"]);
                     }
                     let text = tool_result_text(name, message);
+                    if let Some(stats) =
+                        codemode::extract_diff_stats(name, &text, &message["details"])
+                    {
+                        *diff_stats = Some(stats);
+                    }
+                    if codemode::is_codemode(name) {
+                        *codemode_details = codemode::parse_codemode_details(message).map(Box::new);
+                    }
                     *output = if is_shell(name) {
                         tail_lines(&text)
                     } else {
                         preview_lines(&text)
                     };
                     log.text = Arc::from(text);
+                    if let Some(ms) = message["durationMs"].as_u64() {
+                        log.duration_ms = Some(ms);
+                    }
                     log.file = message["details"]["fullOutputPath"]
                         .as_str()
                         .map(|file| remote_path::beside(workspace, file));
@@ -5125,14 +6773,17 @@ fn history_rows(
                     images: Vec::new(),
                     expanded: None,
                     view: None,
-                    log: ToolLog {
+                    log: Box::new(ToolLog {
                         text: Arc::from(text),
                         file: message["fullOutputPath"]
                             .as_str()
                             .map(|file| remote_path::beside(workspace, file)),
                         ..ToolLog::default()
-                    },
+                    }),
                     links: Vec::new(),
+                    diff_stats: None,
+                    codemode_details: None,
+                    assistant_speed: None,
                 })
             }
             "compactionSummary" => rows.push(Row::Summary {
@@ -5198,7 +6849,165 @@ fn stop_error(message: &Value) -> Option<String> {
     }
 }
 
+struct ParsedAssistantMessage {
+    /// Commentary text blocks split ahead of an explicit `final_answer` block
+    /// inside the same assistant message.
+    commentary_prelude: String,
+    text: String,
+    thinking: Vec<String>,
+    phase: Option<AssistantPhase>,
+    has_sibling_tool_call: bool,
+    stop_reason: Option<StopReason>,
+}
+
+fn parse_phase_str(raw: &str) -> Option<AssistantPhase> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "commentary" => Some(AssistantPhase::Commentary),
+        "final_answer" | "finalanswer" => Some(AssistantPhase::FinalAnswer),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_block_phase(block: &Value) -> Option<AssistantPhase> {
+    if let Some(phase) = block["phase"].as_str().and_then(parse_phase_str) {
+        return Some(phase);
+    }
+    let sig = block
+        .get("textSignature")
+        .or_else(|| block.get("text_signature"))?;
+    if let Some(phase) = sig["phase"].as_str().and_then(parse_phase_str) {
+        return Some(phase);
+    }
+    let raw = sig.as_str()?.trim();
+    if !raw.starts_with('{') || !raw.contains("phase") {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    parsed["phase"].as_str().and_then(parse_phase_str)
+}
+
+pub(super) fn parse_stop_reason(message: &Value) -> Option<StopReason> {
+    let raw = message["stopReason"]
+        .as_str()
+        .or_else(|| message["stop_reason"].as_str())?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(match raw.to_ascii_lowercase().as_str() {
+        "stop" | "end_turn" | "end" | "stop_sequence" | "length" | "max_tokens" => {
+            StopReason::Stop
+        }
+        "tooluse" | "tool_use" | "tool_calls" | "function_call" => StopReason::ToolUse,
+        "error" => StopReason::Error,
+        "aborted" => StopReason::Aborted,
+        _ => StopReason::Other,
+    })
+}
+
+pub(super) fn message_has_tool_call(message: &Value) -> bool {
+    message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|block| matches!(block["type"].as_str(), Some("toolCall" | "tool_call")))
+}
+
+fn parse_assistant_message(message: &Value) -> ParsedAssistantMessage {
+    let stop_reason = parse_stop_reason(message);
+    let has_sibling_tool_call = message_has_tool_call(message);
+
+    if let Some(text) = message["content"].as_str() {
+        return ParsedAssistantMessage {
+            commentary_prelude: String::new(),
+            text: text.to_string(),
+            thinking: Vec::new(),
+            phase: None,
+            has_sibling_tool_call,
+            stop_reason,
+        };
+    }
+
+    let mut thinking = Vec::new();
+    let mut text_blocks: Vec<(&str, Option<AssistantPhase>)> = Vec::new();
+    for block in message["content"].as_array().into_iter().flatten() {
+        match block["type"].as_str() {
+            Some("text") => {
+                if let Some(text) = block["text"].as_str() {
+                    text_blocks.push((text, parse_block_phase(block)));
+                }
+            }
+            Some("thinking") => thinking.extend(
+                block["thinking"]
+                    .as_str()
+                    .filter(|thought| !thought.trim().is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+
+    let mut commentary = Vec::new();
+    let mut final_or_unphased = Vec::new();
+    let mut has_explicit_final = false;
+    let mut has_unphased = false;
+    for &(text, phase) in &text_blocks {
+        if text.trim().is_empty() {
+            continue;
+        }
+        match phase {
+            Some(AssistantPhase::Commentary) => commentary.push(text),
+            Some(AssistantPhase::FinalAnswer) => {
+                has_explicit_final = true;
+                final_or_unphased.push(text);
+            }
+            None => {
+                has_unphased = true;
+                final_or_unphased.push(text);
+            }
+        }
+    }
+
+    if !has_sibling_tool_call
+        && !commentary.is_empty()
+        && (has_explicit_final
+            || (!final_or_unphased.is_empty() && stop_reason == Some(StopReason::Stop)))
+    {
+        return ParsedAssistantMessage {
+            commentary_prelude: commentary.join("\n\n"),
+            text: final_or_unphased.join("\n\n"),
+            thinking,
+            phase: Some(AssistantPhase::FinalAnswer),
+            has_sibling_tool_call,
+            stop_reason,
+        };
+    }
+
+    let text = text_blocks
+        .iter()
+        .map(|&(text, _)| text)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let phase = if has_explicit_final {
+        Some(AssistantPhase::FinalAnswer)
+    } else if !commentary.is_empty() && !has_unphased {
+        Some(AssistantPhase::Commentary)
+    } else {
+        None
+    };
+
+    ParsedAssistantMessage {
+        commentary_prelude: String::new(),
+        text,
+        thinking,
+        phase,
+        has_sibling_tool_call,
+        stop_reason,
+    }
+}
+
 /// Text and thinking blocks of an assistant message.
+#[cfg(test)]
 fn assistant_blocks(message: &Value) -> (String, Vec<String>) {
     if let Some(text) = message["content"].as_str() {
         return (text.to_string(), Vec::new());
@@ -5227,10 +7036,16 @@ struct Thought {
 }
 
 impl Thought {
-    fn preview(&self) -> String {
-        self.title
-            .clone()
-            .unwrap_or_else(|| sessions::one_line(&self.body, 200))
+    fn preview(&self, live: bool) -> String {
+        if let Some(title) = &self.title {
+            return title.clone();
+        }
+        let extracted = if live {
+            narrator::latest_thinking_focus(&self.body, 78)
+        } else {
+            narrator::settled_thinking_focus([self.body.as_str()], 78)
+        };
+        extracted.unwrap_or_else(|| sessions::one_line(&self.body, 120))
     }
 
     /// Worth a disclosure button: there is more text than the one-line preview.
@@ -5252,13 +7067,19 @@ fn cached_answer<'a>(
     cache: &'a mut HashMap<usize, (u64, markdown::Document)>,
     index: usize,
     text: &str,
+    streaming: bool,
 ) -> &'a markdown::Document {
-    let hash = text_hash(text);
-    let entry = cache
-        .entry(index)
-        .or_insert_with(|| (hash, markdown::Document::new(text)));
+    let hash = text_hash(text) ^ if streaming { 0x9e37_79b9_7f4a_7c15 } else { 0 };
+    let build = || {
+        if streaming {
+            markdown::Document::new_streaming(text)
+        } else {
+            markdown::Document::new(text)
+        }
+    };
+    let entry = cache.entry(index).or_insert_with(|| (hash, build()));
     if entry.0 != hash {
-        *entry = (hash, markdown::Document::new(text));
+        *entry = (hash, build());
     }
     &entry.1
 }
@@ -5270,37 +7091,6 @@ fn text_hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Image previews under a message or tool result. A click on an image file
-/// opens it.
-fn thumbnails(row: usize, images: &[Picture], colors: &crate::ui::ThemeColors) -> AnyElement {
-    h_flex()
-        .flex_wrap()
-        .gap(px(8.))
-        .children(images.iter().enumerate().map(|(position, picture)| {
-            let path = match picture {
-                Picture::File(path) => Some(path.clone()),
-                Picture::Data(_) => None,
-            };
-            div()
-                .id(ElementId::Name(format!("thumb-{row}-{position}").into()))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.border_variant)
-                .overflow_hidden()
-                .when_some(path, |this, path| {
-                    this.cursor_pointer()
-                        .on_click(move |_, _, cx| cx.open_with_system(&path))
-                })
-                .child(
-                    gpui::img(picture.source())
-                        .max_w(px(320.))
-                        .max_h(px(200.))
-                        .object_fit(gpui::ObjectFit::Contain),
-                )
-        }))
-        .into_any_element()
-}
-
 /// What a disclosure button opens.
 #[derive(Clone, Copy)]
 enum Disclosed {
@@ -5308,7 +7098,6 @@ enum Disclosed {
     Details,
     Output,
     Summary,
-    Thought,
 }
 
 /// A small chevron button that opens or closes a detail section.
@@ -5335,8 +7124,6 @@ fn disclosure_button(
         (Disclosed::Output, false) => t!("chat-show-output"),
         (Disclosed::Summary, true) => t!("chat-hide-summary"),
         (Disclosed::Summary, false) => t!("chat-show-summary"),
-        (Disclosed::Thought, true) => t!("chat-hide-thought"),
-        (Disclosed::Thought, false) => t!("chat-show-thought"),
     }))
     .on_click(on_click)
 }
@@ -5525,6 +7312,15 @@ const PREFERRED_KEYS: [&str; 7] = [
     "task",
 ];
 
+fn tool_detail_for(tool: &str, args: &Value) -> String {
+    if codemode::is_codemode(tool)
+        && let Some(code) = codemode::extract_code(args)
+    {
+        return truncate_chars(&codemode::summarize_js(&code), 160);
+    }
+    tool_detail(args)
+}
+
 fn tool_detail(args: &Value) -> String {
     let detail = PREFERRED_KEYS
         .iter()
@@ -5585,6 +7381,41 @@ fn tail_lines(text: &str) -> String {
 
 fn is_shell(tool: &str) -> bool {
     tool == "bash" || tool == "bash (manual)" || tool == "powershell"
+}
+
+fn resolve_answer_clock_start(
+    request_started: Option<Instant>,
+    message_started: Instant,
+) -> Instant {
+    request_started
+        .filter(|&started| started <= message_started)
+        .unwrap_or(message_started)
+}
+
+/// Formats an integer with ASCII thousands separators (`20,819`).
+pub(super) fn format_number_grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Formats latency for the Usage hover card (`778 ms`, `6.9 s` / `6.9 秒`).
+pub(super) fn format_metric_duration(ms: u64) -> String {
+    if ms < 1_000 {
+        t!("chat-usage-card-ms", ms = ms)
+    } else {
+        t!(
+            "chat-usage-card-seconds",
+            seconds = format!("{:.1}", ms as f64 / 1000.0)
+        )
+    }
 }
 
 /// "850 ms", "4.2 s", "3 m 05 s".
@@ -5681,33 +7512,6 @@ mod tests {
     }
 
     #[test]
-    fn the_fork_button_stays_between_the_row_edge_and_the_message() {
-        for (scale, gutter, left, one, two) in [
-            (0.8, 28., -22.4, 1.8, -4.4),
-            (1., 28., -26., 0., -8.),
-            (1.2, 32., -29.6, -1.8, -11.6),
-            (2., 46., -44., -9., -26.),
-        ] {
-            let settings = crate::settings::Settings {
-                ui_font_scale: scale,
-                ..Default::default()
-            };
-            let near = |pixels: Pixels, expected: f32| (pixels - px(expected)).abs() < px(0.001);
-            assert_eq!(row_gutter(&settings), px(gutter));
-            assert!(near(fork_buttons_left(&settings), left));
-            assert!(near(fork_buttons_top(false, &settings), one));
-            assert!(near(fork_buttons_top(true, &settings), two));
-            // Inside the padding, and clear of the message.
-            let button = ButtonSize::Compact.height(&settings);
-            assert!(fork_buttons_left(&settings) >= -row_gutter(&settings));
-            assert!(near(
-                fork_buttons_left(&settings) + button,
-                -FORK_BUTTON_GAP
-            ));
-        }
-    }
-
-    #[test]
     fn tail_keeps_the_newest_lines() {
         let text: String = (1..=30).map(|line| format!("line {line}\n")).collect();
         let tail = tail_lines(&text);
@@ -5721,6 +7525,19 @@ mod tests {
         assert_eq!(format_duration(850), "850 ms");
         assert_eq!(format_duration(4_210), "4.2 s");
         assert_eq!(format_duration(185_000), "3 m 05 s");
+    }
+
+    #[test]
+    fn compact_model_name_trims_plan_and_multiplier_suffixes() {
+        assert_eq!(
+            compact_model_name("deepseek-v4.1-flash-1214 0.6x · Ark Agent Plan"),
+            "deepseek-v4.1-flash-1214"
+        );
+        assert_eq!(
+            compact_model_name("Claude Sonnet 4.6"),
+            "Claude Sonnet 4.6"
+        );
+        assert_eq!(compact_model_name("gpt-5.4 2x | Team"), "gpt-5.4");
     }
 
     use super::*;
@@ -5742,30 +7559,132 @@ mod tests {
     }
 
     #[test]
-    fn speed_counts_from_the_first_output() {
+    fn answer_metrics_compute_usage_cache_ttft_and_throughput() {
+        assert_eq!(format_number_grouped(0), "0");
+        assert_eq!(format_number_grouped(80), "80");
+        assert_eq!(format_number_grouped(20_819), "20,819");
+        assert_eq!(format_number_grouped(1_234_567), "1,234,567");
+        assert_eq!(format_metric_duration(778), "778 ms");
+        assert_eq!(format_metric_duration(6_900), "6.9 s");
+
+        // Reference screenshot scenario:
+        // input 211 + cacheRead 20,608 = 20,819 prompt tokens (99.0% cache hit),
+        // output 80 -> 20,899 total tokens, TTFT 778 ms, duration 981 ms (203 ms gen).
+        let msg = json!({
+            "durationMs": 981,
+            "ttftMs": 778,
+            "usage": {
+                "input": 211,
+                "output": 80,
+                "cacheRead": 20_608,
+                "cacheWrite": 0,
+                "totalTokens": 20_899
+            }
+        });
+        let m = AnswerMetrics::from_message(&msg, false, None).unwrap();
+        assert_eq!(m.input_tokens, 20_819);
+        assert_eq!(m.output_tokens, 80);
+        assert_eq!(m.cache_read_tokens, 20_608);
+        assert_eq!(m.total_tokens, 20_899);
+        assert_eq!(m.cache_hit_rate(), "99.0%");
+        assert_eq!(m.ttft_ms, Some(778));
+        assert_eq!(m.duration_ms, Some(981));
+        assert_eq!(m.gen_ms, Some(203));
+        assert_eq!(m.card_rate().as_deref(), Some("394.1"));
+        assert_eq!(m.label().as_deref(), Some("394 tok/s"));
+
+        // Hidden reasoning: reasoning > 0 without visible thinking uses full durationMs.
+        let hidden = json!({
+            "durationMs": 6_000,
+            "ttftMs": 5_000,
+            "usage": {
+                "input": 100,
+                "output": 600,
+                "reasoning": 450,
+                "cacheRead": 0,
+                "cacheWrite": 0
+            }
+        });
+        let hm = AnswerMetrics::from_message(&hidden, false, None).unwrap();
+        assert_eq!(hm.ttft_ms, Some(5_000));
+        assert_eq!(hm.gen_ms, Some(6_000));
+        assert_eq!(hm.card_rate().as_deref(), Some("100.0"));
+
+        // Review Focus edge cases:
+        // 1) ttftMs >= durationMs does not underflow; falls back to durationMs.
+        let skew = json!({
+            "durationMs": 750,
+            "ttftMs": 800,
+            "usage": { "input": 10, "output": 75 }
+        });
+        let sm = AnswerMetrics::from_message(&skew, false, None).unwrap();
+        assert_eq!(sm.gen_ms, Some(750));
+        assert_eq!(sm.card_rate().as_deref(), Some("100.0"));
+
+        // 2) Sub-100ms generation burst suppresses tok/s rate; zero input -> 0.0% cache hit.
+        let tiny = json!({
+            "durationMs": 850,
+            "ttftMs": 800,
+            "usage": { "input": 0, "output": 40 }
+        });
+        let tm = AnswerMetrics::from_message(&tiny, false, None).unwrap();
+        assert_eq!(tm.cache_hit_rate(), "0.0%");
+        assert_eq!(tm.rate(), None);
+        assert_eq!(tm.label(), None);
+
+        // 3) Legacy historical JSON without ttftMs still computes rate from durationMs.
+        let legacy = json!({
+            "durationMs": 4_000,
+            "usage": { "input": 500, "output": 30, "cacheRead": 250 }
+        });
+        let lm = AnswerMetrics::from_message(&legacy, false, None).unwrap();
+        assert_eq!(lm.ttft_ms, None);
+        assert_eq!(lm.duration_ms, Some(4_000));
+        assert_eq!(lm.label().as_deref(), Some("7.5 tok/s"));
+        assert_eq!(lm.detail().as_deref(), Some("30 tokens in 4.0 s"));
+
+        // 4) Live clock fallback when older pi omits durationMs & ttftMs.
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        // 2 s of latency, then 120 tokens in 4 s.
-        let speed = Speed::measure(120, false, start, Some(at(2_000)), at(6_000)).unwrap();
-        assert_eq!(speed.label(), "30 tok/s");
-        assert_eq!(speed.detail(), "120 tokens in 4.0 s");
-        // Reasoning that was not shown was being written since the start.
-        let speed = Speed::measure(120, true, start, Some(at(5_000)), at(6_000)).unwrap();
-        assert_eq!(speed.label(), "20 tok/s");
-        assert_eq!(
-            Speed::measure(30, false, start, Some(at(1_000)), at(5_000)).map(|speed| speed.label()),
-            Some("7.5 tok/s".to_string())
-        );
-        // Nothing to say about an answer that came at once, or without output.
-        assert_eq!(
-            Speed::measure(40, false, start, Some(at(1_000)), at(1_200)),
-            None
-        );
-        assert_eq!(
-            Speed::measure(0, false, start, Some(at(1_000)), at(9_000)),
-            None
-        );
-        assert_eq!(Speed::measure(40, false, start, None, at(9_000)), None);
+        let live_msg = json!({
+            "usage": { "input": 1_000, "output": 120, "cacheRead": 500 }
+        });
+        let live = AnswerMetrics::from_message(
+            &live_msg,
+            false,
+            Some((start, Some(at(2_000)), at(6_000))),
+        )
+        .unwrap();
+        assert_eq!(live.ttft_ms, Some(2_000));
+        assert_eq!(live.duration_ms, Some(6_000));
+        assert_eq!(live.gen_ms, Some(4_000));
+        assert_eq!(live.label().as_deref(), Some("30 tok/s"));
+
+        // 5) Regression: when RPC `message_start` arrives together with the first SSE
+        // token chunk (0 ms delta), `turn_start` / pre-request clock preserves real TTFT,
+        // and a missed pre-request start (0 ms fallback delta) never reports bogus `0 ms`.
+        let turn_started = Instant::now();
+        let msg_started = turn_started + Duration::from_millis(780);
+        let first_delta = msg_started; // arrives in the same packet as message_start
+        let ended = turn_started + Duration::from_millis(2_400);
+
+        let effective_start = resolve_answer_clock_start(Some(turn_started), msg_started);
+        let pre_http_live = AnswerMetrics::from_message(
+            &live_msg,
+            false,
+            Some((effective_start, Some(first_delta), ended)),
+        )
+        .unwrap();
+        assert_eq!(pre_http_live.ttft_ms, Some(780));
+
+        let missed_start = resolve_answer_clock_start(None, msg_started);
+        let zero_delta_live = AnswerMetrics::from_message(
+            &live_msg,
+            false,
+            Some((missed_start, Some(first_delta), ended)),
+        )
+        .unwrap();
+        assert_eq!(zero_delta_live.ttft_ms, None);
     }
 
     #[test]
@@ -5817,13 +7736,13 @@ mod tests {
             "Plain thought without a heading.\nSecond line.".to_string(),
         ];
         let thoughts = split_thoughts(&blocks);
-        let previews: Vec<String> = thoughts.iter().map(Thought::preview).collect();
+        let previews: Vec<String> = thoughts.iter().map(|t| t.preview(false)).collect();
         assert_eq!(
             previews,
             [
                 "Inspecting the repo",
                 "Planning",
-                "Plain thought without a heading."
+                "Plain thought without a heading"
             ]
         );
         assert_eq!(thoughts[0].body, "Looking at src first.");
@@ -5915,7 +7834,7 @@ mod tests {
             "Successfully replaced text in src/a.rs.\n-1 old\n+1 new"
         );
 
-        let colors = crate::ui::Theme::ayu_dark().colors;
+        let colors = crate::ui::Theme::dark_default().colors;
         let diff_spans = tool_output_spans("edit", "src/a.rs", &text, &colors);
         assert_eq!(diff_spans.len(), 2);
         let code_spans = tool_output_spans("read", "src/a.rs", "fn main() {}\n", &colors);
@@ -5971,5 +7890,131 @@ mod tests {
         // A history that shrank while browsing never yields an index past its end.
         assert_eq!(step_history_index(Some(5), 3, -1), Some(2));
         assert_eq!(step_history_index(Some(5), 3, 1), None);
+    }
+
+    #[test]
+    fn history_folds_mid_turn_commentary_and_parses_phases() {
+        let messages = vec![
+            json!({ "role": "user", "content": "change colors" }),
+            json!({
+                "role": "assistant",
+                "stopReason": "toolUse",
+                "content": [
+                    { "type": "thinking", "thinking": "Inspecting CSS files" },
+                    { "type": "toolCall", "id": "t1", "name": "read", "arguments": { "path": "src/index.css" } }
+                ]
+            }),
+            json!({ "role": "toolResult", "toolCallId": "t1", "isError": false, "content": [{ "type": "text", "text": "body {}" }] }),
+            json!({
+                "role": "assistant",
+                "stopReason": "toolUse",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Narrowed scope to index.css and App.css.",
+                        "textSignature": r#"{"v":1,"id":"msg_1","phase":"commentary"}"#
+                    },
+                    { "type": "toolCall", "id": "t2", "name": "edit", "arguments": { "path": "src/index.css" } },
+                    { "type": "toolCall", "id": "t3", "name": "edit", "arguments": { "path": "src/App.css" } }
+                ]
+            }),
+            json!({ "role": "toolResult", "toolCallId": "t2", "isError": false, "content": [{ "type": "text", "text": "ok" }] }),
+            json!({ "role": "toolResult", "toolCallId": "t3", "isError": false, "content": [{ "type": "text", "text": "ok" }] }),
+            json!({
+                "role": "assistant",
+                "stopReason": "stop",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Updated the palette to deep sea blue.",
+                        "phase": "final_answer"
+                    }
+                ]
+            }),
+        ];
+
+        let (rows, _) = history_rows(&messages, &[], Path::new("/w"));
+        assert!(matches!(
+            &rows[3],
+            Row::Assistant {
+                phase: Some(AssistantPhase::Commentary),
+                has_sibling_tool_call: true,
+                stop_reason: Some(StopReason::ToolUse),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &rows[6],
+            Row::Assistant {
+                phase: Some(AssistantPhase::FinalAnswer),
+                has_sibling_tool_call: false,
+                stop_reason: Some(StopReason::Stop),
+                ..
+            }
+        ));
+
+        let projected = folding::project(&rows, false);
+        assert_eq!(projected.len(), 3);
+        assert_eq!(projected[0], folding::DisplayItem::Row(0));
+        match &projected[1] {
+            folding::DisplayItem::Group(group) => {
+                assert_eq!(group.anchor, 1);
+                assert_eq!(group.members, vec![1, 2, 3, 4, 5]);
+                assert_eq!(group.kind, folding::GroupKind::Worked(5));
+                assert!(!group.live);
+            }
+            other => panic!("expected merged Worked(5) group, got {other:?}"),
+        }
+        assert_eq!(projected[2], folding::DisplayItem::Row(6));
+    }
+
+    #[test]
+    fn history_splits_mixed_phase_assistant_message_for_folding() {
+        let messages = vec![
+            json!({ "role": "user", "content": "summarize" }),
+            json!({
+                "role": "assistant",
+                "stopReason": "stop",
+                "content": [
+                    { "type": "thinking", "thinking": "Drafting summary" },
+                    { "type": "text", "text": "Reviewing changes.", "phase": "commentary" },
+                    { "type": "text", "text": "All done.", "phase": "final_answer" }
+                ]
+            }),
+        ];
+
+        let (rows, _) = history_rows(&messages, &[], Path::new("/w"));
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(
+            &rows[1],
+            Row::Assistant {
+                text,
+                phase: Some(AssistantPhase::Commentary),
+                split_prelude: true,
+                ..
+            } if text == "Reviewing changes."
+        ));
+        assert!(matches!(
+            &rows[2],
+            Row::Assistant {
+                text,
+                phase: Some(AssistantPhase::FinalAnswer),
+                split_prelude: false,
+                ..
+            } if text == "All done."
+        ));
+
+        let projected = folding::project(&rows, false);
+        assert_eq!(projected.len(), 3);
+        assert_eq!(projected[0], folding::DisplayItem::Row(0));
+        match &projected[1] {
+            folding::DisplayItem::Group(group) => {
+                assert_eq!(group.anchor, 1);
+                assert_eq!(group.members, vec![1]);
+                assert_eq!(group.kind, folding::GroupKind::Worked(1));
+            }
+            other => panic!("expected Worked(1) group, got {other:?}"),
+        }
+        assert_eq!(projected[2], folding::DisplayItem::Row(2));
     }
 }

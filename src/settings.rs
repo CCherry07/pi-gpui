@@ -13,14 +13,20 @@ use serde_json::Value;
 use crate::pi::Launch;
 use crate::platform;
 use crate::setups::{PiSetup, SetupKey};
-use crate::ui::Theme;
-use crate::ui::pi_gui_theme;
-use crate::ui::user_theme::{self, UserTheme};
+use crate::ui::theme as ui_theme;
 
 const THEME_SYSTEM: &str = "system";
-const THEME_DARK: &str = "Ayu Dark";
-const THEME_LIGHT: &str = "Ayu Light";
-const DEFAULT_BUFFER_FONT: &str = "JetBrains Mono NL";
+const THEME_DARK: &str = "dark";
+const THEME_LIGHT: &str = "light";
+const LEGACY_PIE_DARK: &str = "Pie Dark";
+const LEGACY_PIE_LIGHT: &str = "Pie Light";
+const LEGACY_AYU_DARK: &str = "Ayu Dark";
+const LEGACY_AYU_LIGHT: &str = "Ayu Light";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_BUFFER_FONT: &str = "SF Mono";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_BUFFER_FONT: &str = "JetBrains Mono NL";
+const BUNDLED_BUFFER_FONT: &str = "JetBrains Mono NL";
 /// Ships with macOS; used when the configured code font is missing.
 const FALLBACK_BUFFER_FONT: &str = "Menlo";
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -38,15 +44,17 @@ pub const DEFAULT_CONTENT_WIDTH: f32 = 820.;
 /// The value of `content_max_width` that removes the limit.
 pub const CONTENT_WIDTH_FULL: &str = "full";
 
-const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
+#[cfg(target_os = "macos")]
+const DEFAULT_FILE: &str = r#"// Pi Code settings.
 //
 // This file is the source of truth: the app applies changes as soon as it is
 // saved, and the Settings page (⌘, or Ctrl+,) writes here too.
 // Comments and trailing commas are allowed.
 {
-  // "system" follows the system light or dark mode with Ayu. Use the name of a
-  // built-in palette ("Nord" for its dark variant), "system:nord", "light:nord",
-  // "Ayu Dark", "Ayu Light", or the name of a theme in the themes folder.
+  // "system" follows the system light or dark mode with Pie. Use a
+  // built-in gpuicn palette ("pie", "neutral", "zinc", "slate", "stone")
+  // with an optional mode prefix: "system:zinc", "light:slate", "dark:stone",
+  // "light", or "dark".
   "theme": "system",
 
   // Language of the interface: "system" follows the languages of your system,
@@ -109,10 +117,94 @@ const DEFAULT_FILE: &str = r#"// Pi GPUI settings.
   // "ui_font_scale": 1,
 
   // Font of code blocks, tool output and inline code, and text size of
+  // code blocks and open files. SF Mono (macOS) and JetBrains Mono NL are
+  // available out of the box; another missing font falls back to Menlo.
+  "buffer_font_family": "SF Mono",
+  "buffer_font_size": 13,
+}
+"#;
+
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_FILE: &str = r#"// Pi Code settings.
+//
+// This file is the source of truth: the app applies changes as soon as it is
+// saved, and the Settings page (⌘, or Ctrl+,) writes here too.
+// Comments and trailing commas are allowed.
+{
+  // "system" follows the system light or dark mode with Pie. Use a
+  // built-in gpuicn palette ("pie", "neutral", "zinc", "slate", "stone")
+  // with an optional mode prefix: "system:zinc", "light:slate", "dark:stone",
+  // "light", or "dark".
+  "theme": "system",
+
+  // Language of the interface: "system" follows the languages of your system,
+  // or a code: "en", "zh-CN", "uk", "be", "pl", "ru", "de", "es", "fr",
+  // "pt-BR", "ja", or that of a file in the languages folder.
+  "language": "system",
+
+  // New versions of the app: "auto" downloads them in the background and
+  // offers to restart, "ask" shows that there is one and downloads it when
+  // you click, "off" does not look for them; Check for Updates still does,
+  // and then asks. pi and its extensions are only updated when you click.
+  "auto_update": "auto",
+
+  // pi setups: a pi of its own for some projects, for example one agent
+  // folder (accounts, settings, extensions) per Claude subscription. A
+  // project that is in no setup runs on the default pi. Settings edits the
+  // name, the agent folder and the pi; "env" and "args" are set here.
+  // "pi_setups": [
+  //   { "name": "Work", "agent_dir": "~/.pi/work", "projects": ["~/code/acme"] },
+  //   {
+  //     "name": "Personal",
+  //     "agent_dir": "~/.pi/personal",
+  //     "executable": "/opt/pi/bin/pi",
+  //     "env": { "HTTPS_PROXY": "http://proxy:3128" },
+  //     "args": ["--no-mcp"],
+  //     "projects": ["~/code/blog"]
+  //   }
+  // ],
+
+  // Setups on other machines: pi runs there, reached with "ssh <host>" (a
+  // name from ~/.ssh/config or user@address; signing in must work without a
+  // password). The folders are on that machine, and pi goes on working when
+  // the app is closed. "agent_dir", "executable", "env" and "args" work as
+  // above, with paths of that machine.
+  // "remote_setups": [
+  //   { "name": "Server", "host": "me@example.com", "projects": ["~/code/site"] }
+  // ],
+
+  // Font of the interface. ".SystemUIFont" is the system font.
+  "ui_font_family": ".SystemUIFont",
+
+  // Text size of messages and answers, in pixels.
+  "agent_font_size": 14,
+
+  // When scrollbars show: "system" (on macOS as set in System Settings, on
+  // Windows and Linux always), "always" or "never".
+  "scrollbar": "system",
+
+  // Where files opened from the Files panel open: "tabs" in the main tab bar
+  // or "pane" in a pane of their own next to the main area.
+  "file_tabs": "tabs",
+
+  // How model thinking/reasoning blocks are displayed: "hidden", "summary"
+  // (collapsed by default with expandable steps), or "expanded".
+  "thinking_display": "summary",
+
+  // Widest the messages and the message field get, in pixels, or "full" to
+  // use the whole width of the window.
+  "content_max_width": 820,
+
+  // Size of the interface, from 0.8 to 2: 1.2 makes its text, icons and
+  // rows a fifth bigger. Messages and code keep their own sizes
+  // ("agent_font_size", "buffer_font_size").
+  // "ui_font_scale": 1,
+
+  // Font of code blocks, tool output and inline code, and text size of
   // code blocks and open files. JetBrains Mono NL comes with the app;
   // another font that is not installed falls back to Menlo.
   "buffer_font_family": "JetBrains Mono NL",
-  "buffer_font_size": 12,
+  "buffer_font_size": 13,
 }
 "#;
 
@@ -133,6 +225,7 @@ pub struct Settings {
     pub ui_font_scale: f32,
     pub scrollbar: ScrollbarShow,
     pub file_tabs: FileTabsPlacement,
+    pub thinking_display: ThinkingDisplayMode,
     pub auto_update: AutoUpdate,
     /// Plugin settings: top-level `"<plugin id>.<key>"` values, checked
     /// against each plugin's declarations where they are used.
@@ -154,10 +247,11 @@ impl Default for Settings {
             agent_font_size: 14.,
             content_max_width: Some(DEFAULT_CONTENT_WIDTH),
             buffer_font_family: DEFAULT_BUFFER_FONT.into(),
-            buffer_font_size: 12.,
+            buffer_font_size: 13.,
             ui_font_scale: 1.,
             scrollbar: ScrollbarShow::System,
             file_tabs: FileTabsPlacement::Tabs,
+            thinking_display: ThinkingDisplayMode::Summary,
             auto_update: AutoUpdate::Auto,
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
@@ -229,6 +323,10 @@ impl Settings {
                 .as_str()
                 .and_then(FileTabsPlacement::from_setting)
                 .unwrap_or(defaults.file_tabs),
+            thinking_display: value["thinking_display"]
+                .as_str()
+                .and_then(ThinkingDisplayMode::from_setting)
+                .unwrap_or(defaults.thinking_display),
             auto_update: value["auto_update"]
                 .as_str()
                 .and_then(AutoUpdate::from_setting)
@@ -330,84 +428,9 @@ pub struct SettingsFile {
 
 impl Global for SettingsFile {}
 
-/// Custom themes from the themes folder, read again when a file in it changes.
-pub struct UserThemes {
-    pub directory: PathBuf,
-    pub themes: Vec<UserTheme>,
-    /// Files that could not be read as themes.
-    pub errors: Vec<String>,
-    /// Why the theme in the settings is not shown (e.g. no such theme).
-    pub theme_error: Option<String>,
-    /// File names and modification times at the last read.
-    stamp: Vec<(PathBuf, Option<SystemTime>)>,
-}
-
-impl Global for UserThemes {}
-
-impl UserThemes {
-    fn stamp(directory: &std::path::Path) -> Vec<(PathBuf, Option<SystemTime>)> {
-        let mut stamp: Vec<_> = std::fs::read_dir(directory)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| {
-                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-                (entry.path(), modified)
-            })
-            .collect();
-        stamp.sort();
-        stamp
-    }
-
-    /// Reads the folder again if anything in it changed; true when it did.
-    fn refresh(&mut self) -> bool {
-        let stamp = Self::stamp(&self.directory);
-        if stamp == self.stamp {
-            return false;
-        }
-        self.stamp = stamp;
-        (self.themes, self.errors) = user_theme::load_dir(&self.directory);
-        for error in &self.errors {
-            eprintln!("pi-gpui: theme not loaded: {error}");
-        }
-        true
-    }
-}
-
-pub fn themes_directory() -> PathBuf {
-    crate::sessions::app_data_directory()
-        .unwrap_or_default()
-        .join("themes")
-}
-
 /// Where the user's own languages are: `<code>.ftl` files (see `i18n`).
 pub fn languages_directory() -> Option<PathBuf> {
     Some(crate::sessions::app_data_directory()?.join("languages"))
-}
-
-/// Writes a new theme file from the template; returns its path and name.
-pub fn create_theme_file() -> Result<(PathBuf, String), String> {
-    let directory = themes_directory();
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let path = (1..)
-        .map(|number| {
-            directory.join(if number == 1 {
-                "my-theme.json".to_string()
-            } else {
-                format!("my-theme-{number}.json")
-            })
-        })
-        .find(|path| !path.exists())
-        .unwrap_or_default();
-    let name = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .replace("my-theme", "My Theme")
-        .replace('-', " ");
-    let text = user_theme::TEMPLATE.replace("\"My Theme\"", &format!("\"{name}\""));
-    std::fs::write(&path, text).map_err(|error| error.to_string())?;
-    Ok((path, name))
 }
 
 pub fn path() -> PathBuf {
@@ -416,10 +439,39 @@ pub fn path() -> PathBuf {
         .join("settings.json")
 }
 
-/// JetBrains Mono NL ships inside the app (SIL Open Font License 1.1, see
-/// `assets/fonts/OFL.txt`), so the default code font works on every Mac.
+#[cfg(target_os = "macos")]
+fn macos_sf_mono_font_bytes() -> Vec<Vec<u8>> {
+    const FACES: &[&str] = &[
+        "SF-Mono-Regular.otf",
+        "SF-Mono-RegularItalic.otf",
+        "SF-Mono-Medium.otf",
+        "SF-Mono-MediumItalic.otf",
+        "SF-Mono-Semibold.otf",
+        "SF-Mono-SemiboldItalic.otf",
+        "SF-Mono-Bold.otf",
+        "SF-Mono-BoldItalic.otf",
+    ];
+    const DIRS: &[&str] = &[
+        "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts",
+        "/Applications/Utilities/Terminal.app/Contents/Resources/Fonts",
+    ];
+    for dir in DIRS {
+        let dir = Path::new(dir);
+        let loaded: Vec<Vec<u8>> = FACES
+            .iter()
+            .filter_map(|face| std::fs::read(dir.join(face)).ok())
+            .collect();
+        if !loaded.is_empty() {
+            return loaded;
+        }
+    }
+    Vec::new()
+}
+
+/// Registers bundled JetBrains Mono NL plus macOS's built-in SF Mono faces
+/// (from `Terminal.app`, which CoreText does not expose globally by family name).
 fn load_bundled_fonts(cx: &mut App) {
-    let fonts = vec![
+    let mut fonts = vec![
         std::borrow::Cow::Borrowed(
             include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf").as_slice(),
         ),
@@ -433,6 +485,10 @@ fn load_bundled_fonts(cx: &mut App) {
             include_bytes!("../assets/fonts/JetBrainsMonoNL-BoldItalic.ttf").as_slice(),
         ),
     ];
+    #[cfg(target_os = "macos")]
+    for bytes in macos_sf_mono_font_bytes() {
+        fonts.push(std::borrow::Cow::Owned(bytes));
+    }
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("pi-gpui: could not load the bundled fonts: {error}");
     }
@@ -454,9 +510,7 @@ pub fn init(cx: &mut App) {
     let watch = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL_INTERVAL).await;
-            if cx.update(reload_if_changed).is_err() {
-                return;
-            }
+            cx.update(reload_if_changed);
         }
     });
     cx.set_global(SettingsFile {
@@ -465,15 +519,6 @@ pub fn init(cx: &mut App) {
         modified: None,
         _watch: watch,
     });
-    let mut themes = UserThemes {
-        directory: themes_directory(),
-        themes: Vec::new(),
-        errors: Vec::new(),
-        theme_error: None,
-        stamp: Vec::new(),
-    };
-    themes.refresh();
-    cx.set_global(themes);
     let mut languages = crate::i18n::UserLanguages::new(languages_directory());
     languages.apply(&Settings::default().language);
     cx.set_global(languages);
@@ -489,10 +534,6 @@ pub fn reload(cx: &mut App) {
 }
 
 fn reload_if_changed(cx: &mut App) {
-    // A changed theme file shows at once when it is the theme in use.
-    if cx.global_mut::<UserThemes>().refresh() {
-        apply_theme(cx);
-    }
     // A language file that was saved shows at once too.
     if cx.global::<crate::i18n::UserLanguages>().changed() {
         let language = Settings::get(cx).language.clone();
@@ -517,22 +558,30 @@ fn reload_if_changed(cx: &mut App) {
         Ok(mut settings) => {
             file.error = None;
             // A code font that is not installed would fall back to a
-            // proportional font; use Menlo instead.
-            let installed = cx
-                .text_system()
-                .all_font_names()
+            // proportional font; prefer bundled JetBrains Mono NL or Menlo instead.
+            let all_fonts = cx.text_system().all_font_names();
+            let installed = all_fonts
                 .iter()
                 .any(|name| *name == settings.buffer_font_family.as_ref());
             if !installed {
+                let fallback = if all_fonts.iter().any(|name| name == BUNDLED_BUFFER_FONT) {
+                    BUNDLED_BUFFER_FONT
+                } else {
+                    FALLBACK_BUFFER_FONT
+                };
                 eprintln!(
-                    "pi-gpui: code font \"{}\" is not installed; using {FALLBACK_BUFFER_FONT}",
+                    "pi-gpui: code font \"{}\" is not installed; using {fallback}",
                     settings.buffer_font_family
                 );
-                settings.buffer_font_family = FALLBACK_BUFFER_FONT.into();
+                settings.buffer_font_family = fallback.into();
             }
-            let theme_changed = Settings::get(cx).theme != settings.theme;
-            let language_changed = Settings::get(cx).language != settings.language;
-            if *Settings::get(cx) != settings {
+            let prev = Settings::get(cx);
+            let theme_changed = prev.theme != settings.theme
+                || prev.ui_font_scale != settings.ui_font_scale
+                || prev.ui_font_family != settings.ui_font_family
+                || prev.buffer_font_family != settings.buffer_font_family;
+            let language_changed = prev.language != settings.language;
+            if *prev != settings {
                 if language_changed {
                     cx.global_mut::<crate::i18n::UserLanguages>()
                         .apply(&settings.language);
@@ -624,11 +673,38 @@ impl FileTabsPlacement {
             Self::Pane => "pane",
         }
     }
+}
+
+/// How assistant thinking blocks are shown in the transcript (`"thinking_display"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinkingDisplayMode {
+    Hidden,
+    Summary,
+    Expanded,
+}
+
+impl ThinkingDisplayMode {
+    pub const OPTIONS: [Self; 3] = [Self::Hidden, Self::Summary, Self::Expanded];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Summary => "summary",
+            Self::Expanded => "expanded",
+        }
+    }
 
     pub fn label(self) -> String {
         match self {
-            Self::Tabs => t!("settings-file-tabs-tabs"),
-            Self::Pane => t!("settings-file-tabs-pane"),
+            Self::Hidden => t!("settings-thinking-hidden"),
+            Self::Summary => t!("settings-thinking-summary"),
+            Self::Expanded => t!("settings-thinking-expanded"),
         }
     }
 }
@@ -699,7 +775,7 @@ pub struct BuiltinTheme {
 impl Default for BuiltinTheme {
     fn default() -> Self {
         Self {
-            preset: "ayu",
+            preset: "pie",
             mode: ThemeMode::System,
         }
     }
@@ -708,79 +784,66 @@ impl Default for BuiltinTheme {
 impl BuiltinTheme {
     pub fn setting(self) -> String {
         match (self.preset, self.mode) {
-            ("ayu", ThemeMode::System) => THEME_SYSTEM.into(),
-            ("ayu", ThemeMode::Light) => THEME_LIGHT.into(),
-            ("ayu", ThemeMode::Dark) => THEME_DARK.into(),
+            ("pie", ThemeMode::System) => THEME_SYSTEM.into(),
+            ("pie", ThemeMode::Light) => THEME_LIGHT.into(),
+            ("pie", ThemeMode::Dark) => THEME_DARK.into(),
             (preset, ThemeMode::System) => format!("system:{preset}"),
             (preset, ThemeMode::Light) => format!("light:{preset}"),
             (preset, ThemeMode::Dark) => format!("dark:{preset}"),
         }
     }
 
-    fn theme(self, system_is_dark: bool) -> Theme {
-        let dark = match self.mode {
-            ThemeMode::System => system_is_dark,
-            ThemeMode::Light => false,
-            ThemeMode::Dark => true,
-        };
-        if self.preset == "ayu" {
-            Theme::ayu(dark)
-        } else {
-            pi_gui_theme::theme(self.preset, dark)
-        }
-    }
-}
-
-pub enum ThemeChoice<'a> {
-    Builtin(BuiltinTheme),
-    Custom(&'a UserTheme),
-    Missing,
-}
-
-impl<'a> ThemeChoice<'a> {
-    pub fn from_setting(name: &str, user_themes: &'a [UserTheme]) -> Self {
-        let legacy_mode = match name {
-            THEME_SYSTEM => Some(ThemeMode::System),
-            THEME_LIGHT => Some(ThemeMode::Light),
-            THEME_DARK => Some(ThemeMode::Dark),
+    pub fn from_setting(name: &str) -> Self {
+        let trimmed = name.trim();
+        let named = match trimmed {
+            THEME_SYSTEM => Some(("pie", ThemeMode::System)),
+            THEME_LIGHT | LEGACY_PIE_LIGHT | LEGACY_AYU_LIGHT => Some(("pie", ThemeMode::Light)),
+            THEME_DARK | LEGACY_PIE_DARK | LEGACY_AYU_DARK => Some(("pie", ThemeMode::Dark)),
             _ => None,
         };
-        if let Some(mode) = legacy_mode {
-            return Self::Builtin(BuiltinTheme {
-                preset: "ayu",
-                mode,
-            });
+        if let Some((preset, mode)) = named {
+            return Self { preset, mode };
         }
-
-        if let Some((mode, preset)) = name.split_once(':') {
-            let mode = match mode {
+        if let Some((mode, preset)) = trimmed.split_once(':') {
+            let mode = match mode.to_ascii_lowercase().as_str() {
                 "system" => Some(ThemeMode::System),
                 "light" => Some(ThemeMode::Light),
                 "dark" => Some(ThemeMode::Dark),
                 _ => None,
             };
-            if let (Some(mode), Some(preset)) = (mode, pi_gui_theme::preset_id(preset)) {
-                return Self::Builtin(BuiltinTheme { preset, mode });
+            if let (Some(mode), Some(preset)) = (mode, ui_theme::preset_id(preset)) {
+                return Self { preset, mode };
             }
         }
-
-        if let Some(theme) = user_themes
-            .iter()
-            .find(|theme| theme.name.eq_ignore_ascii_case(name))
-        {
-            return Self::Custom(theme);
-        }
-        match pi_gui_theme::preset_id(name) {
-            Some(preset) => Self::Builtin(BuiltinTheme {
+        if let Some(preset) = ui_theme::preset_id(trimmed) {
+            return Self {
                 preset,
-                mode: ThemeMode::Dark,
-            }),
-            None => Self::Missing,
+                mode: ThemeMode::System,
+            };
         }
+        Self::default()
+    }
+
+    fn is_dark(self, system_is_dark: bool) -> bool {
+        match self.mode {
+            ThemeMode::System => system_is_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        }
+    }
+
+    fn ui_theme(self, system_is_dark: bool) -> (SharedString, ui_theme::UiTheme) {
+        let dark = self.is_dark(system_is_dark);
+        let label = format!(
+            "{} {}",
+            ui_theme::preset_label(self.preset),
+            if dark { "Dark" } else { "Light" }
+        );
+        (label.into(), ui_theme::build_ui_theme(self.preset, dark))
     }
 }
 
-/// Sets the theme global from the setting and the system appearance.
+/// Sets the single `gpuicn::UiTheme` global from settings and system appearance.
 pub fn apply_theme(cx: &mut App) {
     apply_theme_for(cx.window_appearance(), cx);
 }
@@ -792,20 +855,16 @@ pub fn apply_theme_for(appearance: gpui::WindowAppearance, cx: &mut App) {
         appearance,
         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
     );
-    let name = Settings::get(cx).theme.clone();
-    let (theme, theme_error) =
-        match ThemeChoice::from_setting(&name, &cx.global::<UserThemes>().themes) {
-            ThemeChoice::Builtin(theme) => (theme.theme(system_is_dark), None),
-            ThemeChoice::Custom(theme) => (theme.theme(), None),
-            ThemeChoice::Missing => (
-                Theme::ayu(system_is_dark),
-                Some(t!("settings-no-such-theme", name = name)),
-            ),
-        };
-    cx.global_mut::<UserThemes>().theme_error = theme_error;
-    platform::set_app_appearance(theme.is_dark());
-    cx.set_global(theme);
-    cx.refresh_windows();
+    let settings = Settings::get(cx).clone();
+    let choice = BuiltinTheme::from_setting(&settings.theme);
+    let (name, mut ui_theme) = choice.ui_theme(system_is_dark);
+    ui_theme.text_scale = settings.ui_font_scale;
+    ui_theme.fonts.body = settings.ui_font_family.clone();
+    ui_theme.fonts.heading = settings.ui_font_family;
+    ui_theme.fonts.mono = settings.buffer_font_family;
+    let dark = ui_theme.mode == ui_theme::UiThemeMode::Dark;
+    platform::set_app_appearance(dark);
+    ui_theme::install_ui_theme(cx, choice.preset, name, ui_theme);
 }
 
 /// Writes one setting into the file, keeping the rest of it as it is, and
@@ -1046,45 +1105,59 @@ mod tests {
         assert_eq!(parse(DEFAULT_FILE), Ok(Settings::default()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_defaults_to_sf_mono_and_loads_system_sf_mono_faces() {
+        assert_eq!(DEFAULT_BUFFER_FONT, "SF Mono");
+        let defaults = Settings::default();
+        assert_eq!(defaults.buffer_font_family.as_ref(), "SF Mono");
+        assert_eq!(defaults.buffer_font_size, 13.);
+        let faces = macos_sf_mono_font_bytes();
+        assert!(
+            faces.len() >= 4,
+            "expected macOS SF Mono OTF faces from Terminal.app, found {}",
+            faces.len()
+        );
+    }
+
     #[test]
     fn builtin_palettes_round_trip_with_each_mode() {
-        for (preset, _) in pi_gui_theme::presets() {
+        for (preset, _) in ui_theme::presets() {
             for mode in ThemeMode::OPTIONS {
                 let choice = BuiltinTheme { preset, mode };
-                let ThemeChoice::Builtin(parsed) =
-                    ThemeChoice::from_setting(&choice.setting(), &[])
-                else {
-                    panic!("could not read the setting for {choice:?}");
-                };
+                let parsed = BuiltinTheme::from_setting(&choice.setting());
                 assert_eq!(parsed, choice);
                 for system_is_dark in [false, true] {
                     let expected_dark =
                         mode == ThemeMode::Dark || mode == ThemeMode::System && system_is_dark;
-                    assert_eq!(parsed.theme(system_is_dark).is_dark(), expected_dark);
+                    let (_, ui) = parsed.ui_theme(system_is_dark);
+                    assert_eq!(ui.mode == ui_theme::UiThemeMode::Dark, expected_dark);
                 }
             }
         }
     }
 
     #[test]
-    fn builtin_themes_accept_old_ayu_settings_and_named_presets() {
+    fn builtin_themes_accept_legacy_and_named_presets() {
         for (value, preset, mode) in [
-            ("system", "ayu", ThemeMode::System),
-            ("Ayu Light", "ayu", ThemeMode::Light),
-            ("Ayu Dark", "ayu", ThemeMode::Dark),
-            ("Nord", "nord", ThemeMode::Dark),
-            ("system:nord", "nord", ThemeMode::System),
-            ("light:Tokyo Night", "tokyo-night", ThemeMode::Light),
+            ("system", "pie", ThemeMode::System),
+            ("light", "pie", ThemeMode::Light),
+            ("dark", "pie", ThemeMode::Dark),
+            ("Pie Light", "pie", ThemeMode::Light),
+            ("Pie Dark", "pie", ThemeMode::Dark),
+            ("Ayu Light", "pie", ThemeMode::Light),
+            ("Ayu Dark", "pie", ThemeMode::Dark),
+            ("Neutral", "neutral", ThemeMode::System),
+            ("Zinc", "zinc", ThemeMode::System),
+            ("system:slate", "slate", ThemeMode::System),
+            ("light:Stone", "stone", ThemeMode::Light),
+            ("system:missing", "pie", ThemeMode::System),
         ] {
-            let ThemeChoice::Builtin(choice) = ThemeChoice::from_setting(value, &[]) else {
-                panic!("could not read theme {value}");
-            };
-            assert_eq!(choice, BuiltinTheme { preset, mode });
+            assert_eq!(
+                BuiltinTheme::from_setting(value),
+                BuiltinTheme { preset, mode }
+            );
         }
-        assert!(matches!(
-            ThemeChoice::from_setting("system:missing", &[]),
-            ThemeChoice::Missing
-        ));
     }
 
     #[test]
@@ -1093,7 +1166,7 @@ mod tests {
             parse(r#"{ "theme": 7, "agent_font_size": 16, "buffer_font_size": "big" }"#).unwrap();
         assert_eq!(settings.theme, THEME_SYSTEM);
         assert_eq!(settings.agent_font_size, 16.);
-        assert_eq!(settings.buffer_font_size, 12.);
+        assert_eq!(settings.buffer_font_size, 13.);
         assert!(parse("{ broken").is_err());
     }
 
@@ -1228,8 +1301,8 @@ mod tests {
 
     #[test]
     fn setting_a_value_keeps_comments_and_other_keys() {
-        let updated = set_top_level_value(DEFAULT_FILE, "theme", &json!("Ayu Light"));
-        assert!(updated.contains(r#""theme": "Ayu Light""#));
+        let updated = set_top_level_value(DEFAULT_FILE, "theme", &json!(THEME_LIGHT));
+        assert!(updated.contains(r#""theme": "light""#));
         assert!(updated.contains("// \"system\" follows the system"));
         assert_eq!(parse(&updated).unwrap().theme, THEME_LIGHT);
 

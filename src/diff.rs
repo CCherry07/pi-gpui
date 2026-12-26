@@ -7,14 +7,15 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, HighlightStyle, Hsla, ScrollHandle, StyledText,
-    Task, Window, div, px,
+    AnyElement, Context, ElementId, Entity, EventEmitter, Focusable as _, FontWeight,
+    HighlightStyle, Hsla, MouseButton, ScrollHandle, StyledText, Task, Window, div, px,
 };
 
 use crate::place;
 use crate::remote_path;
 use crate::sessions;
 use crate::settings::Settings;
+use crate::text_input::TextInput;
 use crate::ui::prelude::*;
 use crate::ui::{AnimationTicker, SyntaxColors};
 
@@ -75,7 +76,56 @@ pub enum LineKind {
 pub struct DiffLine {
     pub kind: LineKind,
     pub text: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
 }
+
+impl DiffLine {
+    pub fn display_line(&self) -> Option<u32> {
+        match self.kind {
+            LineKind::Removed => self.old_line,
+            LineKind::Added | LineKind::Context => self.new_line.or(self.old_line),
+            LineKind::Hunk => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewComment {
+    pub id: u64,
+    pub path: String,
+    pub line_index: usize,
+    pub line_num: Option<u32>,
+    pub line_kind: LineKind,
+    pub snippet: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug)]
+struct CommentDraft {
+    path: String,
+    line_index: usize,
+    line_num: Option<u32>,
+    line_kind: LineKind,
+    snippet: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffAnnotationItem {
+    pub path: String,
+    pub line: Option<u32>,
+    pub quote: String,
+    pub comment: String,
+}
+
+pub enum DiffEvent {
+    SendReviewComments {
+        items: Vec<DiffAnnotationItem>,
+    },
+    ShowAllChanges,
+}
+
+impl EventEmitter<DiffEvent> for DiffPanel {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {
@@ -105,25 +155,94 @@ enum State {
 
 pub struct DiffPanel {
     workspace: Option<PathBuf>,
+    path_filter: Option<Vec<PathBuf>>,
+    turn_prompt: Option<String>,
     state: State,
     /// A refresh is in flight while the previous result stays on screen.
     refreshing: bool,
     expanded: HashSet<String>,
     scroll: ScrollHandle,
+    comments: Vec<ReviewComment>,
+    next_comment_id: u64,
+    active_draft: Option<CommentDraft>,
+    draft_input: Entity<TextInput>,
     _task: Task<()>,
     animation: AnimationTicker,
 }
 
 impl DiffPanel {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let draft_input = cx.new(|cx| TextInput::single_line(t!("changes-comment-placeholder"), cx));
         Self {
             workspace: None,
+            path_filter: None,
+            turn_prompt: None,
             state: State::NoProject,
             refreshing: false,
             expanded: HashSet::new(),
             scroll: ScrollHandle::new(),
+            comments: Vec::new(),
+            next_comment_id: 1,
+            active_draft: None,
+            draft_input,
             _task: Task::ready(()),
             animation: AnimationTicker::default(),
+        }
+    }
+
+    /// Creates a turn-scoped diff panel filtered to the files modified in one
+    /// settled turn, expanding matched files automatically once loaded.
+    pub fn new_turn_review(
+        workspace: PathBuf,
+        paths: Vec<PathBuf>,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(cx);
+        panel.path_filter = Some(paths);
+        panel.turn_prompt = prompt;
+        panel.set_workspace(Some(workspace), cx);
+        panel.refresh(cx);
+        panel
+    }
+
+    pub fn review_comment_count(&self) -> usize {
+        self.comments.len()
+    }
+
+    fn is_single_file_diff(&self) -> Option<&Path> {
+        match (&self.path_filter, &self.turn_prompt) {
+            (Some(paths), None) if paths.len() == 1 => Some(paths[0].as_path()),
+            _ => None,
+        }
+    }
+
+    fn matches_filter(root: &Path, file_path: &str, filter: &[PathBuf]) -> bool {
+        let abs = root.join(file_path);
+        let rel_file = Path::new(file_path);
+        filter.iter().any(|candidate| {
+            if candidate.as_path() == rel_file || candidate == &abs {
+                return true;
+            }
+            if let Ok(rel) = candidate.strip_prefix(root)
+                && rel == rel_file
+            {
+                return true;
+            }
+            // Path-component fallback handles symlinked/relative subdir paths
+            // without falsely matching suffixes like `my_todos.ts` vs `todos.ts`.
+            rel_file.ends_with(candidate) || candidate.ends_with(rel_file)
+        })
+    }
+
+    fn visible_files<'a>(&self, changes: &'a Changes) -> Vec<&'a FileDiff> {
+        match &self.path_filter {
+            Some(filter) => changes
+                .files
+                .iter()
+                .filter(|file| Self::matches_filter(&changes.root, &file.path, filter))
+                .collect(),
+            None => changes.files.iter().collect(),
         }
     }
 
@@ -134,6 +253,8 @@ impl DiffPanel {
         }
         self.workspace = workspace;
         self.expanded.clear();
+        self.comments.clear();
+        self.active_draft = None;
         self.state = if self.workspace.is_some() {
             State::Loading
         } else {
@@ -163,7 +284,16 @@ impl DiffPanel {
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.state = match result {
-                    Ok(Some(changes)) => State::Loaded(changes),
+                    Ok(Some(changes)) => {
+                        if let Some(filter) = &this.path_filter {
+                            for file in &changes.files {
+                                if Self::matches_filter(&changes.root, &file.path, filter) {
+                                    this.expanded.insert(file.path.clone());
+                                }
+                            }
+                        }
+                        State::Loaded(changes)
+                    }
                     Ok(None) => State::NotARepository,
                     Err(error) => {
                         eprintln!("pi-gpui: git diff failed: {error}");
@@ -182,12 +312,13 @@ impl DiffPanel {
         let State::Loaded(changes) = &self.state else {
             return None;
         };
-        if changes.files.is_empty() {
+        let visible = self.visible_files(changes);
+        if visible.is_empty() {
             return None;
         }
-        let additions: usize = changes.files.iter().map(|file| file.additions).sum();
-        let deletions: usize = changes.files.iter().map(|file| file.deletions).sum();
-        let files = t!("changes-files", count = changes.files.len());
+        let additions: usize = visible.iter().map(|file| file.additions).sum();
+        let deletions: usize = visible.iter().map(|file| file.deletions).sum();
+        let files = t!("changes-files", count = visible.len());
         Some(format!("{files}  +{additions} −{deletions}"))
     }
 
@@ -198,18 +329,94 @@ impl DiffPanel {
         cx.notify();
     }
 
+    fn open_comment_draft(
+        &mut self,
+        draft: CommentDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_draft = Some(draft);
+        self.draft_input.update(cx, |input, cx| input.clear(cx));
+        let focus = self.draft_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn commit_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.active_draft.clone() else {
+            return;
+        };
+        let body = self.draft_input.read(cx).text().trim().to_string();
+        if body.is_empty() {
+            self.active_draft = None;
+            cx.notify();
+            return;
+        }
+        let id = self.next_comment_id;
+        self.next_comment_id += 1;
+        self.comments.push(ReviewComment {
+            id,
+            path: draft.path,
+            line_index: draft.line_index,
+            line_num: draft.line_num,
+            line_kind: draft.line_kind,
+            snippet: draft.snippet,
+            body,
+        });
+        self.active_draft = None;
+        self.draft_input.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    fn cancel_comment(&mut self, cx: &mut Context<Self>) {
+        self.active_draft = None;
+        self.draft_input.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    fn remove_comment(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.comments.retain(|comment| comment.id != id);
+        cx.notify();
+    }
+
+    fn clear_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments.clear();
+        self.active_draft = None;
+        cx.notify();
+    }
+
+    fn send_comments_to_chat(&mut self, cx: &mut Context<Self>) {
+        if self.comments.is_empty() {
+            return;
+        }
+        let items = self
+            .comments
+            .drain(..)
+            .map(|c| DiffAnnotationItem {
+                path: c.path,
+                line: c.line_num,
+                quote: c.snippet,
+                comment: c.body,
+            })
+            .collect();
+        self.active_draft = None;
+        cx.emit(DiffEvent::SendReviewComments { items });
+        cx.notify();
+    }
+
     fn render_message(&self, message: String) -> AnyElement {
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .px(px(24.))
-            .child(
-                div().text_center().child(
-                    Label::new(message)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                ),
+        use gpuicn::empty::{
+            Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+        };
+        Empty::new()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(Icon::new(IconName::Diff).size(IconSize::Medium).color(Color::Muted)),
+                    )
+                    .description(EmptyDescription::new().child(message)),
             )
             .into_any_element()
     }
@@ -264,8 +471,9 @@ impl DiffPanel {
                 h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .gap(px(4.))
+                    .gap(px(5.))
                     .overflow_hidden()
+                    .child(FileTypeIcon::from_path(&file.path).size(IconSize::Small))
                     .child(
                         div()
                             .flex_none()
@@ -335,7 +543,8 @@ impl DiffPanel {
             .iter()
             .zip(texts)
             .zip(highlights)
-            .map(|((line, text), spans)| {
+            .enumerate()
+            .map(|(line_index, ((line, text), spans))| {
                 let (sign, background, text_color) = match line.kind {
                     LineKind::Hunk => (
                         "",
@@ -346,39 +555,177 @@ impl DiffPanel {
                     LineKind::Added => ("+", Some(colors.success.opacity(0.14)), colors.text),
                     LineKind::Removed => ("−", Some(colors.error.opacity(0.14)), colors.text),
                 };
-                h_flex()
-                    .items_start()
-                    .when_some(background, |this, background| this.bg(background))
+                let commentable = line.kind != LineKind::Hunk;
+                let file_path = file.path.clone();
+                let line_num = line.display_line();
+                let line_kind = line.kind;
+                let snippet = line.text.trim().to_string();
+                let line_comments: Vec<ReviewComment> = self
+                    .comments
+                    .iter()
+                    .filter(|c| c.path == file.path && c.line_index == line_index)
+                    .cloned()
+                    .collect();
+                let draft_here = self
+                    .active_draft
+                    .as_ref()
+                    .is_some_and(|d| d.path == file.path && d.line_index == line_index);
+
+                v_flex()
                     .child(
-                        div()
-                            .flex_none()
-                            // One character of the diff's scaled font.
-                            .w(ui_px(16., cx))
-                            .text_center()
-                            .text_color(colors.text_placeholder)
-                            .child(sign),
+                        h_flex()
+                            .id(ElementId::Name(
+                                format!("diff-line:{}:{line_index}", file.path).into(),
+                            ))
+                            .items_start()
+                            .when_some(background, |this, background| this.bg(background))
+                            .when(commentable, |this| {
+                                this.cursor_pointer()
+                                    .hover(|style| style.bg(colors.ghost_element_hover))
+                                    .tooltip(Tooltip::text(t!("changes-comment-line-tooltip")))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_comment_draft(
+                                            CommentDraft {
+                                                path: file_path.clone(),
+                                                line_index,
+                                                line_num,
+                                                line_kind,
+                                                snippet: snippet.clone(),
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(ui_px(28., cx))
+                                    .pr(px(4.))
+                                    .text_right()
+                                    .text_color(colors.text_placeholder)
+                                    .child(
+                                        line_num
+                                            .map(|n| n.to_string())
+                                            .unwrap_or_default(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    // One character of the diff's scaled font.
+                                    .w(ui_px(14., cx))
+                                    .text_center()
+                                    .text_color(colors.text_placeholder)
+                                    .child(sign),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .pr(px(6.))
+                                    .text_color(text_color)
+                                    // Keeps empty lines one line tall.
+                                    .child(if text.is_empty() {
+                                        StyledText::new(" ")
+                                    } else {
+                                        StyledText::new(text).with_highlights(spans.into_iter().map(
+                                            |(range, color)| {
+                                                let style = HighlightStyle {
+                                                    color: Some(color),
+                                                    ..HighlightStyle::default()
+                                                };
+                                                (range, style)
+                                            },
+                                        ))
+                                    }),
+                            ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .pr(px(6.))
-                            .text_color(text_color)
-                            // Keeps empty lines one line tall.
-                            .child(if text.is_empty() {
-                                StyledText::new(" ")
-                            } else {
-                                StyledText::new(text).with_highlights(spans.into_iter().map(
-                                    |(range, color)| {
-                                        let style = HighlightStyle {
-                                            color: Some(color),
-                                            ..HighlightStyle::default()
-                                        };
-                                        (range, style)
-                                    },
-                                ))
-                            }),
-                    )
+                    .children(line_comments.into_iter().map(|comment| {
+                        let comment_id = comment.id;
+                        h_flex()
+                            .mx(px(8.))
+                            .my(px(3.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .gap(px(6.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(colors.info.opacity(0.35))
+                            .bg(colors.info_background)
+                            .font_family(Settings::get(cx).ui_font_family.clone())
+                            .child(
+                                div().flex_1().min_w(px(0.)).child(
+                                    Label::new(comment.body)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Default),
+                                ),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ElementId::Name(format!("del-comment:{comment_id}").into()),
+                                    IconName::Close,
+                                )
+                                .size(ButtonSize::Compact)
+                                .icon_size(IconSize::XSmall)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_comment(comment_id, cx)
+                                })),
+                            )
+                    }))
+                    .when(draft_here, |this| {
+                        this.child(
+                            v_flex()
+                                .mx(px(8.))
+                                .my(px(4.))
+                                .p(px(6.))
+                                .gap(px(6.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(colors.border_focused)
+                                .bg(colors.elevated_surface_background)
+                                .font_family(Settings::get(cx).ui_font_family.clone())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_action(cx.listener(|this, _: &crate::chat::Submit, _, cx| {
+                                    this.commit_comment(cx)
+                                }))
+                                .child(
+                                    div()
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(colors.border)
+                                        .bg(colors.panel_background)
+                                        .child(self.draft_input.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_end()
+                                        .gap(px(4.))
+                                        .child(
+                                            Button::new(
+                                                "diff-comment-cancel",
+                                                t!("changes-comment-cancel"),
+                                            )
+                                            .size(ButtonSize::Compact)
+                                            .style(ButtonStyle::Subtle)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_comment(cx)
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(
+                                                "diff-comment-save",
+                                                t!("changes-comment-save"),
+                                            )
+                                            .size(ButtonSize::Compact)
+                                            .style(ButtonStyle::Tinted(TintColor::Accent))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.commit_comment(cx)
+                                            })),
+                                        ),
+                                ),
+                        )
+                    })
             });
         v_flex()
             .mx(px(4.))
@@ -424,34 +771,92 @@ impl Render for DiffPanel {
             State::Failed(error) => {
                 self.render_message(t!("changes-git-diff-failed", error = error))
             }
-            State::Loaded(changes) if changes.files.is_empty() => {
-                self.render_message(t!("changes-none"))
-            }
             State::Loaded(changes) => {
-                let root = changes.root.clone();
-                let files: Vec<AnyElement> = changes
-                    .files
-                    .iter()
-                    .map(|file| self.render_file(file, &root, cx))
-                    .collect();
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("diff-files")
-                            .track_scroll(&self.scroll)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .px(px(6.))
-                            .pb(px(10.))
-                            .children(files),
-                    )
-                    .child(Scrollbar::new("diff-scrollbar", self.scroll.clone()))
-                    .into_any_element()
+                let visible = self.visible_files(changes);
+                if visible.is_empty() {
+                    let msg = if self.is_single_file_diff().is_some() {
+                        t!("inspector-file-diff-empty")
+                    } else if self.path_filter.is_some() {
+                        t!("inspector-turn-review-empty")
+                    } else {
+                        t!("changes-none")
+                    };
+                    self.render_message(msg)
+                } else {
+                    let root = changes.root.clone();
+                    let files: Vec<AnyElement> = visible
+                        .into_iter()
+                        .map(|file| self.render_file(file, &root, cx))
+                        .collect();
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .child(
+                            div()
+                                .id("diff-files")
+                                .track_scroll(&self.scroll)
+                                .size_full()
+                                .overflow_y_scroll()
+                                .px(px(6.))
+                                .pb(px(10.))
+                                .children(files),
+                        )
+                        .child(Scrollbar::new("diff-scrollbar", self.scroll.clone()))
+                        .into_any_element()
+                }
             }
         };
+        let single_file = self.is_single_file_diff().map(|path| {
+            let root = match &self.state {
+                State::Loaded(changes) => Some(changes.root.as_path()),
+                _ => self.workspace.as_deref(),
+            };
+            root.and_then(|r| path.strip_prefix(r).ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sessions::display_path(path))
+        });
+        let turn_banner = self.path_filter.as_ref().map(|_| {
+            let (badge_label, detail_label) = match (&single_file, &self.turn_prompt) {
+                (Some(path), _) => (t!("inspector-file-diff-scope"), Some(path.clone())),
+                (None, prompt) => (t!("inspector-turn-review-scope"), prompt.clone()),
+            };
+            h_flex()
+                .flex_none()
+                .h(ui_px(30., cx))
+                .px(px(10.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .bg(colors.elevated_surface_background)
+                .child(
+                    gpuicn::badge::Badge::new(badge_label)
+                        .variant(gpuicn::badge::BadgeVariant::Secondary),
+                )
+                .when_some(detail_label, |this, detail| {
+                    this.child(
+                        div().flex_1().min_w(px(0.)).child(
+                            Label::new(detail)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                })
+                .when(
+                    single_file.is_none() && self.turn_prompt.is_none(),
+                    |this| this.child(div().flex_1()),
+                )
+                .child(
+                    Button::new("turn-review-show-all", t!("inspector-turn-review-show-all"))
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Subtle)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(DiffEvent::ShowAllChanges);
+                        })),
+                )
+        });
+        let comment_count = self.comments.len();
         let toolbar = self.workspace.is_some().then(|| {
             h_flex()
                 .flex_none()
@@ -469,6 +874,23 @@ impl Render for DiffPanel {
                             .truncate(),
                     ),
                 )
+                .when(comment_count > 0, |this| {
+                    this.child(
+                        Button::new("diff-clear-comments", t!("changes-clear-comments"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_comments(cx))),
+                    )
+                    .child(
+                        Button::new(
+                            "diff-send-comments",
+                            t!("changes-send-comments", count = comment_count),
+                        )
+                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .on_click(cx.listener(|this, _, _, cx| this.send_comments_to_chat(cx))),
+                    )
+                })
                 .child(
                     IconButton::new("refresh-diff", IconName::Refresh)
                         .size(ButtonSize::Compact)
@@ -478,7 +900,11 @@ impl Render for DiffPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
-        v_flex().size_full().children(toolbar).child(content)
+        v_flex()
+            .size_full()
+            .children(turn_banner)
+            .children(toolbar)
+            .child(content)
     }
 }
 
@@ -726,9 +1152,12 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
             let text = String::from_utf8_lossy(&bytes);
             file.lines = text
                 .lines()
-                .map(|line| DiffLine {
+                .enumerate()
+                .map(|(index, line)| DiffLine {
                     kind: LineKind::Added,
                     text: line.to_string(),
+                    old_line: None,
+                    new_line: Some((index + 1) as u32),
                 })
                 .collect();
             file.additions = file.lines.len();
@@ -738,13 +1167,46 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
     file
 }
 
+/// Formats inline diff review comments into a structured prompt ready to drop
+/// into the active chat composer.
+#[allow(dead_code)]
+pub fn format_review_prompt(comments: &[ReviewComment]) -> String {
+    let mut out = t!("changes-review-prompt-header");
+    out.push('\n');
+    for comment in comments {
+        let loc = match comment.line_num {
+            Some(line) => format!("{}:{line}", comment.path),
+            None => comment.path.clone(),
+        };
+        let prefix = match comment.line_kind {
+            LineKind::Added => "+",
+            LineKind::Removed => "-",
+            _ => "",
+        };
+        if comment.snippet.is_empty() {
+            out.push_str(&format!("\n- `{loc}`:\n  {}\n", comment.body));
+        } else {
+            let trimmed: String = comment.snippet.chars().take(120).collect();
+            out.push_str(&format!(
+                "\n- `{loc}` (`{prefix}{trimmed}`):\n  {}\n",
+                comment.body
+            ));
+        }
+    }
+    out
+}
+
 /// Parses `git diff` output (unified format, no color).
 pub fn parse_diff(output: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
+    let mut old_cursor: u32 = 0;
+    let mut new_cursor: u32 = 0;
     for line in output.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_hunk = false;
+            old_cursor = 0;
+            new_cursor = 0;
             let path = rest
                 .split_once(" b/")
                 .map(|(_, path)| path)
@@ -766,9 +1228,22 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
         };
         if line.starts_with("@@") {
             in_hunk = true;
+            if let Some(rest) = line.strip_prefix("@@ ")
+                && let Some((old, rest)) = rest.split_once(' ')
+                && let Some((new, _)) = rest.split_once(' ')
+            {
+                if let Some((start, _)) = parse_range(old.strip_prefix('-')) {
+                    old_cursor = start;
+                }
+                if let Some((start, _)) = parse_range(new.strip_prefix('+')) {
+                    new_cursor = start;
+                }
+            }
             file.lines.push(DiffLine {
                 kind: LineKind::Hunk,
                 text: line.to_string(),
+                old_line: None,
+                new_line: None,
             });
             continue;
         }
@@ -789,10 +1264,24 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
             }
             continue;
         }
-        let (kind, text) = match line.as_bytes().first() {
-            Some(b'+') => (LineKind::Added, &line[1..]),
-            Some(b'-') => (LineKind::Removed, &line[1..]),
-            Some(b' ') => (LineKind::Context, &line[1..]),
+        let (kind, text, old_line, new_line) = match line.as_bytes().first() {
+            Some(b'+') => {
+                let ln = new_cursor;
+                new_cursor = new_cursor.saturating_add(1);
+                (LineKind::Added, &line[1..], None, Some(ln))
+            }
+            Some(b'-') => {
+                let ln = old_cursor;
+                old_cursor = old_cursor.saturating_add(1);
+                (LineKind::Removed, &line[1..], Some(ln), None)
+            }
+            Some(b' ') => {
+                let o = old_cursor;
+                let n = new_cursor;
+                old_cursor = old_cursor.saturating_add(1);
+                new_cursor = new_cursor.saturating_add(1);
+                (LineKind::Context, &line[1..], Some(o), Some(n))
+            }
             // "\ No newline at end of file" and anything unexpected.
             _ => continue,
         };
@@ -804,6 +1293,8 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
         file.lines.push(DiffLine {
             kind,
             text: text.to_string(),
+            old_line,
+            new_line,
         });
     }
     files
@@ -890,22 +1381,30 @@ mod tests {
             DiffLine {
                 kind: LineKind::Hunk,
                 text: "@@ -1,2 +1,2 @@".into(),
+                old_line: None,
+                new_line: None,
             },
             DiffLine {
                 kind: LineKind::Context,
                 text: "fn main() {".into(),
+                old_line: Some(1),
+                new_line: Some(1),
             },
             DiffLine {
                 kind: LineKind::Removed,
                 text: "    let a = 1;".into(),
+                old_line: Some(2),
+                new_line: None,
             },
             DiffLine {
                 kind: LineKind::Added,
                 text: "    let b = \"two\";".into(),
+                old_line: None,
+                new_line: Some(2),
             },
         ];
         let texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
-        let colors = crate::ui::Theme::ayu(true).colors.syntax;
+        let colors = crate::ui::Theme::dark_default().colors.syntax;
         let spans = line_highlights("src/main.rs", &lines, &texts, &colors);
         assert!(spans[0].is_empty(), "hunk headers stay plain");
         for (spans, text) in spans.iter().zip(&texts).skip(1) {
@@ -1198,6 +1697,9 @@ Binary files a/logo.png and b/logo.png differ
         assert_eq!((files[0].additions, files[0].deletions), (1, 1));
         assert_eq!(files[0].lines.len(), 4);
         assert_eq!(files[0].lines[0].kind, LineKind::Hunk);
+        assert_eq!(files[0].lines[1].new_line, Some(1));
+        assert_eq!(files[0].lines[2].old_line, Some(2));
+        assert_eq!(files[0].lines[3].new_line, Some(2));
         assert_eq!(files[1].status, FileStatus::Added);
         assert_eq!(files[1].additions, 1);
         assert_eq!(files[2].status, FileStatus::Deleted);
@@ -1206,5 +1708,38 @@ Binary files a/logo.png and b/logo.png differ
         assert_eq!(files[3].path, "c d.txt");
         assert_eq!(files[3].old_path.as_deref(), Some("a b.txt"));
         assert!(files[4].binary);
+
+        let formatted = format_review_prompt(&[ReviewComment {
+            id: 1,
+            path: "src/main.rs".into(),
+            line_index: 3,
+            line_num: Some(2),
+            line_kind: LineKind::Added,
+            snippet: "new".into(),
+            body: "Rename this variable".into(),
+        }]);
+        assert!(formatted.contains("`src/main.rs:2`"));
+        assert!(formatted.contains("Rename this variable"));
+    }
+
+    #[test]
+    fn matches_filter_respects_path_boundaries() {
+        let root = Path::new("/repo/pie-demo");
+        let target = vec![PathBuf::from("/repo/pie-demo/tests/todos.test.ts")];
+        assert!(DiffPanel::matches_filter(root, "tests/todos.test.ts", &target));
+        assert!(!DiffPanel::matches_filter(root, "src/todos.ts", &target));
+        assert!(!DiffPanel::matches_filter(
+            root,
+            "tests/extra_todos.test.ts",
+            &target
+        ));
+
+        let rel_target = vec![PathBuf::from("src/todos.ts")];
+        assert!(DiffPanel::matches_filter(root, "src/todos.ts", &rel_target));
+        assert!(!DiffPanel::matches_filter(
+            root,
+            "src/my_todos.ts",
+            &rel_target
+        ));
     }
 }

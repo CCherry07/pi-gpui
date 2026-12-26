@@ -131,7 +131,7 @@ pub fn search_files(
     display: Display,
     cancel: &AtomicBool,
 ) -> Results {
-    files.sort_by(|left, right| right.2.cmp(&left.2));
+    files.sort_by_key(|file| std::cmp::Reverse(file.2));
 
     let mut results = Results::default();
     for (workspace, path, modified) in files {
@@ -165,7 +165,9 @@ fn search_file(
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line).ok()?;
     let header: Value = serde_json::from_slice(sessions::trim_line(&line)).ok()?;
-    if header["type"] != "session" || !sessions::same_directory(header["cwd"].as_str()?, workspace)
+    if !sessions::is_session_header(&header)
+        || sessions::is_sidecar_header(&header)
+        || !sessions::same_directory(header["cwd"].as_str()?, workspace)
     {
         return None;
     }
@@ -231,6 +233,12 @@ fn search_file(
                 break;
             }
         }
+    }
+    if first_user_text
+        .as_deref()
+        .is_some_and(sessions::is_sidecar_prompt)
+    {
+        return None;
     }
     if matches == 0 {
         return None;

@@ -373,7 +373,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.selected = Some(entry.path.clone());
         if entry.is_dir {
             let expanded = self.expanded.contains(&entry.path);
@@ -410,10 +410,19 @@ impl FilesPanel {
                         None => Color::Default,
                     }
                 };
-                let icon = match (entry.is_dir, expanded) {
-                    (true, true) => IconName::FolderOpen,
-                    (true, false) => IconName::Folder,
-                    (false, _) => IconName::File,
+                let row_icon: AnyElement = if entry.is_dir {
+                    Icon::new(if expanded {
+                        IconName::FolderOpen
+                    } else {
+                        IconName::Folder
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element()
+                } else {
+                    FileTypeIcon::from_path_buf(&entry.path)
+                        .size(IconSize::Small)
+                        .into_any_element()
                 };
                 let disclosure = if entry.is_dir {
                     Icon::new(if expanded {
@@ -455,7 +464,7 @@ impl FilesPanel {
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                window.focus(&this.focus_handle);
+                                window.focus(&this.focus_handle, cx);
                                 this.selected = Some(menu_path.clone());
                                 this.menu = Some(FileMenu {
                                     path: menu_path.clone(),
@@ -465,7 +474,7 @@ impl FilesPanel {
                             }),
                         )
                         .child(disclosure)
-                        .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        .child(row_icon)
                         .child(
                             div().flex_1().min_w(px(0.)).child(
                                 Label::new(name)
@@ -593,17 +602,22 @@ impl FilesPanel {
     }
 
     fn render_message(&self, text: String) -> AnyElement {
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .px(px(24.))
-            .child(
-                div().text_center().child(
-                    Label::new(text)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                ),
+        use gpuicn::empty::{
+            Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+        };
+        Empty::new()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .size(IconSize::Medium)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .description(EmptyDescription::new().child(text)),
             )
             .into_any_element()
     }
@@ -635,7 +649,7 @@ impl Render for FilesPanel {
                         self.rows.len(),
                         cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
                     )
-                    .track_scroll(self.scroll.clone())
+                    .track_scroll(&self.scroll)
                     .size_full()
                     .px(px(6.))
                     .pb(px(10.)),

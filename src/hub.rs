@@ -18,12 +18,13 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::chat::annotations::AnnotationSource;
 use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded, TreePreviewHeight};
-use crate::diff::DiffPanel;
-use crate::dock::{DockSide, Docks, PanelKind};
+use crate::diff::{DiffEvent, DiffPanel};
+use crate::dock::{DockSide, Docks};
 use crate::drafts;
 use crate::file_tree::{FilesEvent, FilesPanel};
-use crate::file_view::FileView;
+use crate::inspector::{InspectorTab, SessionHistory};
 use crate::pi::{self, Installation};
 use crate::pi_updates::{self, CheckReason};
 use crate::platform;
@@ -33,15 +34,14 @@ use crate::plugins::{
 };
 use crate::remote_path;
 use crate::sessions::{self, SessionSummary};
-use crate::settings::{
-    self, AutoUpdate, BuiltinTheme, FileTabsPlacement, Settings, ThemeChoice, ThemeMode,
-};
+use crate::settings::{self, AutoUpdate, BuiltinTheme, Settings, ThemeMode, ThinkingDisplayMode};
 use crate::setups::{self, PiSetup, SetupKey};
 use crate::text_input::TextInput;
 use crate::ui::AnimationTicker;
-use crate::ui::pi_gui_theme;
 use crate::ui::prelude::*;
+use crate::ui::theme as ui_theme;
 use crate::updater::{self, AutoUpdater, UpdateStatus};
+use crate::worktree::{self, WorktreeInfo};
 
 actions!(
     hub,
@@ -59,6 +59,8 @@ actions!(
         ToggleRightDock,
         ToggleFiles,
         ToggleChanges,
+        ToggleTerminal,
+        ToggleSidecar,
         ReloadSessions,
         ReloadAllSessions,
         SearchSessions,
@@ -68,22 +70,30 @@ actions!(
         ToggleSearchRegex,
         IncreaseTextSize,
         DecreaseTextSize,
-        ResetTextSize
+        ResetTextSize,
+        JumpToAttention,
+        HistoryBack,
+        HistoryForward,
+        CloseInspectorTab,
+        PrevInspectorTab,
+        NextInspectorTab
     ]
 );
 
 mod folder_picker;
+mod inspector_pane;
 mod login;
 mod remote_setups;
 mod search;
 mod setups_page;
 
+use inspector_pane::{INSPECTOR_CONTEXT, InspectorTabContextMenu, SessionInspectorPool};
 pub(crate) use search::thousands;
 
-/// ⌘1…⌘9: the n-th tab (1-based).
+/// ⌘1…⌘9 inside the focused Inspector: jump to the n-th tab (1-based).
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = hub, no_json)]
-pub struct SelectTab {
+pub struct SelectInspectorTab {
     pub index: usize,
 }
 
@@ -92,13 +102,8 @@ const RENAME_CONTEXT: &str = "SessionRename";
 const SETTINGS_FIELD_CONTEXT: &str = "SettingsField";
 /// The "Wide" choice of the chat width setting, in pixels.
 const WIDE_CONTENT_WIDTH: f32 = 1200.;
-/// Height of the strip of open session tabs above the chat.
-const TAB_BAR_HEIGHT: f32 = 34.;
-/// The file pane's limits, in pixels. With nothing dragged it takes half the
-/// room beside the docks; the main column keeps at least `MAIN_MIN_WIDTH`.
-const FILE_PANE_MIN_WIDTH: f32 = 260.;
-const FILE_PANE_MAX_WIDTH: f32 = 1200.;
-const MAIN_MIN_WIDTH: f32 = 260.;
+/// Minimum width reserved for the center conversation column.
+const MAIN_MIN_WIDTH: f32 = 320.;
 const SESSIONS_PER_WORKSPACE: usize = 20;
 /// How long the first sessions wait for plugin manifests to be read.
 const PLUGIN_LOAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
@@ -134,88 +139,63 @@ const TRAFFIC_LIGHT_PADDING: f32 = 84.;
 
 pub fn bind_keys(cx: &mut App) {
     folder_picker::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new(
-            &crate::keys::binding("cmd-o"),
-            AddWorkspace,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(&crate::keys::binding("cmd-n"), NewChat, Some(KEY_CONTEXT)),
+    let bindings = [
+        crate::keys::key_binding("cmd-o", AddWorkspace, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-n", NewChat, Some(KEY_CONTEXT), cx),
         // ⌘+ is ⌘= on most layouts; both work, as in Zed.
-        KeyBinding::new(
-            &crate::keys::binding("cmd-="),
-            IncreaseTextSize,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-+"),
-            IncreaseTextSize,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd--"),
-            DecreaseTextSize,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-0"),
-            ResetTextSize,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(&crate::keys::binding("cmd-w"), CloseChat, Some(KEY_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-e"),
-            ToggleDetails,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-=", IncreaseTextSize, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-+", IncreaseTextSize, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd--", DecreaseTextSize, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-0", ResetTextSize, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-w", CloseChat, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-e", ToggleDetails, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CancelRename, Some(RENAME_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-,"),
-            OpenSettings,
-            Some(KEY_CONTEXT),
+        crate::keys::key_binding("cmd-,", OpenSettings, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-b", ToggleLeftDock, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-r", ToggleRightDock, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-i", ToggleRightDock, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-j", ToggleTerminal, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-l", ToggleSidecar, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-[", HistoryBack, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-]", HistoryForward, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-w", CloseInspectorTab, Some(INSPECTOR_CONTEXT), cx),
+        crate::keys::key_binding(
+            "cmd-shift-[",
+            PrevInspectorTab,
+            Some(INSPECTOR_CONTEXT),
+            cx,
         ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-b"),
-            ToggleLeftDock,
-            Some(KEY_CONTEXT),
+        crate::keys::key_binding(
+            "cmd-shift-]",
+            NextInspectorTab,
+            Some(INSPECTOR_CONTEXT),
+            cx,
         ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-r"),
-            ToggleRightDock,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-r"),
-            ReloadSessions,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("alt-cmd-r"),
-            ReloadAllSessions,
-            Some(KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            &crate::keys::binding("cmd-shift-f"),
-            SearchSessions,
-            Some(KEY_CONTEXT),
-        ),
+        crate::keys::key_binding("cmd-shift-r", ReloadSessions, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("alt-cmd-r", ReloadAllSessions, Some(KEY_CONTEXT), cx),
+        crate::keys::key_binding("cmd-shift-f", SearchSessions, Some(KEY_CONTEXT), cx),
         KeyBinding::new("escape", CloseSessionSearch, Some(search::SEARCH_CONTEXT)),
-        KeyBinding::new(
-            &crate::keys::binding("alt-cmd-c"),
+        crate::keys::key_binding(
+            "alt-cmd-c",
             ToggleSearchCase,
             Some(search::SEARCH_CONTEXT),
+            cx,
         ),
-        KeyBinding::new(
-            &crate::keys::binding("alt-cmd-w"),
+        crate::keys::key_binding(
+            "alt-cmd-w",
             ToggleSearchWord,
             Some(search::SEARCH_CONTEXT),
+            cx,
         ),
-        KeyBinding::new(
-            &crate::keys::binding("alt-cmd-x"),
+        crate::keys::key_binding(
+            "alt-cmd-x",
             ToggleSearchRegex,
             Some(search::SEARCH_CONTEXT),
+            cx,
         ),
-    ]);
+        crate::keys::key_binding("alt-cmd-j", JumpToAttention, Some(KEY_CONTEXT), cx),
+    ];
+    cx.bind_keys(bindings);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-m", Minimize, Some(KEY_CONTEXT)),
@@ -223,13 +203,17 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([KeyBinding::new("f11", ToggleFullScreen, Some(KEY_CONTEXT))]);
-    cx.bind_keys((1..=9).map(|index| {
-        KeyBinding::new(
-            &crate::keys::binding(&format!("cmd-{index}")),
-            SelectTab { index },
-            Some(KEY_CONTEXT),
-        )
-    }));
+    let tab_bindings: Vec<_> = (1..=9)
+        .map(|index| {
+            crate::keys::key_binding(
+                &format!("cmd-{index}"),
+                SelectInspectorTab { index },
+                Some(INSPECTOR_CONTEXT),
+                cx,
+            )
+        })
+        .collect();
+    cx.bind_keys(tab_bindings);
 }
 
 enum InstallationState {
@@ -276,55 +260,12 @@ enum SessionsState {
     Loaded,
 }
 
-/// The tab on screen in the main area.
+/// The view on screen in the center main area.
 enum ShownTab {
     Settings,
     Search,
-    File(PathBuf),
     Chat(Entity<ChatView>),
     None,
-}
-
-/// One tab, whatever it shows. Tabs of every kind look and move the same.
-#[derive(Clone, PartialEq, Eq)]
-enum Tab {
-    Chat(gpui::EntityId),
-    File(PathBuf),
-    Search,
-    Settings,
-}
-
-impl Tab {
-    fn element_id(&self, part: &str) -> SharedString {
-        match self {
-            Tab::Chat(id) => format!("{part}:chat:{id}"),
-            Tab::File(path) => format!("{part}:file:{}", path.display()),
-            Tab::Search => format!("{part}:search"),
-            Tab::Settings => format!("{part}:settings"),
-        }
-        .into()
-    }
-}
-
-/// What a tab says about itself.
-struct TabFace {
-    title: String,
-    tooltip: Option<String>,
-    marker: AnyElement,
-    is_active: bool,
-    close: String,
-}
-
-struct OpenFile {
-    path: PathBuf,
-    view: Entity<FileView>,
-}
-
-/// What a drag of a divider resizes: one of the docks or the file pane.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Resize {
-    Dock(DockSide),
-    FilePane,
 }
 
 /// One session line in the sidebar.
@@ -436,33 +377,6 @@ impl Render for DraggedWorkspace {
     }
 }
 
-/// A tab being dragged to reorder it; also its drag preview.
-#[derive(Clone)]
-struct DraggedTab {
-    tab: Tab,
-    title: SharedString,
-}
-
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        h_flex()
-            .h(ui_px(26., cx))
-            .max_w(px(220.))
-            .px(px(10.))
-            .rounded(px(5.))
-            .bg(colors.elevated_surface_background)
-            .border_1()
-            .border_color(colors.border)
-            .shadow_md()
-            .child(
-                Label::new(self.title.clone())
-                    .size(LabelSize::Small)
-                    .truncate(),
-            )
-    }
-}
-
 struct WorkspaceEntry {
     path: PathBuf,
     name: SharedString,
@@ -498,6 +412,15 @@ impl WorkspaceEntry {
             .iter()
             .any(|chat| chat.view.read(cx).is_running())
     }
+}
+
+struct WorktreePopover {
+    repo: PathBuf,
+    input: Entity<TextInput>,
+    entries: Option<Vec<WorktreeInfo>>,
+    busy: bool,
+    error: Option<String>,
+    _task: Task<()>,
 }
 
 pub struct HubView {
@@ -542,37 +465,40 @@ pub struct HubView {
     providers: Option<login::Providers>,
     /// `/login` asked for the providers; `Some(None)` without a provider.
     pending_login: Option<Option<String>>,
+    /// Empty-chat Context Strip asked to open the worktree manager popover.
+    pending_worktree_popover: Option<PathBuf>,
     /// Session search (⌘⇧F); kept when closed, so it comes back as it was.
     search: Option<search::SearchPage>,
-    /// The search has a tab.
-    search_tab: bool,
-    /// The search tab is the one on screen, unless Settings is.
+    /// Session search is on screen in the center area, unless Settings is.
     search_open: bool,
-    /// Files opened from the Files panel; each keeps its tab until closed.
-    file_tabs: Vec<OpenFile>,
-    /// Files sit in the main tab bar or in a pane of their own.
-    file_tabs_placement: FileTabsPlacement,
-    /// Width the file pane was dragged to, in pixels; `None` splits the room
-    /// beside the docks equally with the main column.
-    file_pane_width: Option<f32>,
-    /// The file tab on screen, if any.
-    active_file: Option<PathBuf>,
-    focus_active_file: bool,
+    /// Back/forward navigation stack across opened sessions (`⌘[` / `⌘]`).
+    session_history: SessionHistory,
+    navigating_history: bool,
     /// A session opened from search: scroll to this line once it is shown.
     pending_reveal: Option<(PathBuf, String)>,
     docks: Docks,
     diff_panel: Entity<DiffPanel>,
     files_panel: Entity<FilesPanel>,
-    /// Right-click menu of a side panel.
-    panel_menu: Option<PanelMenu>,
+    /// Session-scoped right Inspector multi-tab pools, keyed by chat `EntityId`.
+    inspector_pools: HashMap<gpui::EntityId, SessionInspectorPool>,
+    /// Fallback right Inspector pool while no chat is open.
+    fallback_inspector: SessionInspectorPool,
+    inspector_focus: FocusHandle,
+    inspector_tab_scroll: ScrollHandle,
+    inspector_add_menu_open: bool,
+    inspector_overflow_menu_open: bool,
+    inspector_tab_menu: Option<InspectorTabContextMenu>,
+    inspector_manually_narrowed: bool,
+    last_viewport_width: f32,
+    worktree_popover: Option<WorktreePopover>,
     /// Right-click on a project: which setup it runs on.
     project_menu: Option<setups_page::ProjectMenu>,
-    /// A divider is being dragged.
-    resizing: Option<Resize>,
+    /// Debounced save after a `gpuicn::resizable::Resizable` drag or key step.
+    _save_layout_task: Task<()>,
     /// The chat the panels last followed; they catch up in the next render.
     panels_follow: Option<gpui::EntityId>,
-    /// Tab order set by dragging; tabs missing here go last.
-    tab_order: Vec<Tab>,
+    /// Open background chats that settled while inactive (blue unread dot).
+    unread_done: HashSet<gpui::EntityId>,
 
     update_popover: Option<UpdatePopover>,
     update_popover_closed_at: Option<std::time::Instant>,
@@ -646,11 +572,6 @@ impl HubView {
                         }
                     });
                 }
-            }
-            let placement = Settings::get(cx).file_tabs;
-            if this.file_tabs_placement != placement {
-                this.file_tabs_placement = placement;
-                this.apply_file_tabs_placement(cx);
             }
             let changed = !Settings::get(cx).all_setups().eq(&this.known_setups);
             if changed {
@@ -746,9 +667,9 @@ impl HubView {
             }),
         ];
         let docks = state_path.as_deref().map(load_docks).unwrap_or_default();
-        let file_pane_width = state_path.as_deref().and_then(load_file_pane_width);
-        let diff_panel = cx.new(|_| DiffPanel::new());
+        let diff_panel = cx.new(DiffPanel::new);
         let files_panel = cx.new(FilesPanel::new);
+        cx.subscribe(&diff_panel, Self::on_diff_event).detach();
         cx.subscribe(
             &files_panel,
             |this: &mut Self, _, event: &FilesEvent, cx| match event {
@@ -760,22 +681,21 @@ impl HubView {
                             space_before: true,
                         };
                         chat.update(cx, |chat, cx| chat.apply_plugin_edit(&edit, cx));
-                        // The session may wait behind a file tab: show the
-                        // message the path went into.
                         this.activate(chat, cx);
                     }
                 }
-                FilesEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+                FilesEvent::OpenFile(path) => this.open_inspector_file(path.clone(), None, cx),
             },
         )
         .detach();
         // Changes made in an editor show up when coming back to the app.
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
-                this.refresh_visible_panels(cx);
+                this.refresh_visible_inspector(cx);
             }
         })
         .detach();
+        let inspector_focus = cx.focus_handle();
         let mut this = Self {
             workspaces: Vec::new(),
             active_chat: None,
@@ -799,23 +719,29 @@ impl HubView {
             settings_active: false,
             providers: None,
             pending_login: None,
+            pending_worktree_popover: None,
             search: None,
-            search_tab: false,
             search_open: false,
-            file_tabs: Vec::new(),
-            file_tabs_placement: Settings::get(cx).file_tabs,
-            file_pane_width,
-            active_file: None,
-            focus_active_file: false,
+            session_history: SessionHistory::default(),
+            navigating_history: false,
             pending_reveal: None,
             docks,
             diff_panel,
             files_panel,
-            panel_menu: None,
+            inspector_pools: HashMap::new(),
+            fallback_inspector: SessionInspectorPool::default(),
+            inspector_focus,
+            inspector_tab_scroll: ScrollHandle::new(),
+            inspector_add_menu_open: false,
+            inspector_overflow_menu_open: false,
+            inspector_tab_menu: None,
+            inspector_manually_narrowed: false,
+            last_viewport_width: 1180.,
+            worktree_popover: None,
             project_menu: None,
-            resizing: None,
+            _save_layout_task: Task::ready(()),
             panels_follow: None,
-            tab_order: Vec::new(),
+            unread_done: HashSet::new(),
 
             update_popover: None,
             update_popover_closed_at: None,
@@ -919,9 +845,7 @@ impl HubView {
         );
         cx.spawn(async move |_, cx| {
             if answer.await.ok() == Some(0) {
-                updater
-                    .update(cx, |updater, cx| updater.restart_to_update(cx))
-                    .ok();
+                updater.update(cx, |updater, cx| updater.restart_to_update(cx));
             }
         })
         .detach();
@@ -1486,6 +1410,10 @@ impl HubView {
     }
 
     fn prompt_add_workspace(&mut self, _: &AddWorkspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_add_workspace(cx);
+    }
+
+    fn start_add_workspace(&mut self, cx: &mut Context<Self>) {
         // On macOS our own picker reuses one panel; gpui's builds a new one each
         // time and blocks the main thread while doing it.
         #[cfg(target_os = "macos")]
@@ -1741,9 +1669,6 @@ impl HubView {
                     self.active_chat = None;
                     self.settings_active = false;
                     self.search_open = false;
-                    if self.file_tabs_placement == FileTabsPlacement::Tabs {
-                        self.active_file = None;
-                    }
                 }
                 self.notice = Some((t!("hub-pi-not-ready-steps"), Color::Warning));
                 cx.notify();
@@ -2107,7 +2032,7 @@ impl HubView {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(800))
                 .await;
-            updater.update(cx, |updater, cx| updater.restart(cx)).ok();
+            updater.update(cx, |updater, cx| updater.restart(cx));
         })
         .detach();
     }
@@ -2266,23 +2191,17 @@ impl HubView {
         .detach();
     }
 
-    /// Whether the main area shows the Settings tab.
+    /// Whether the main area shows Settings.
     fn showing_settings(&self) -> bool {
         self.settings_active && self.settings_page.is_some()
     }
 
-    /// The tab on screen in the main area.
+    /// The view on screen in the center main area.
     fn shown_tab(&self) -> ShownTab {
         if self.showing_settings() {
             ShownTab::Settings
         } else if self.search_open {
             ShownTab::Search
-        } else if let Some(path) = self
-            .active_file
-            .as_ref()
-            .filter(|_| self.file_tabs_placement == FileTabsPlacement::Tabs)
-        {
-            ShownTab::File(path.clone())
         } else if let Some(chat) = &self.active_chat {
             ShownTab::Chat(chat.clone())
         } else {
@@ -2290,149 +2209,85 @@ impl HubView {
         }
     }
 
-    /// The file whose tab is on screen: the active one in the pane, whichever
-    /// main tab is in front, or the file tab in the main tab bar.
-    fn visible_file(&self) -> Option<PathBuf> {
-        match self.file_tabs_placement {
-            FileTabsPlacement::Pane => self.active_file.clone(),
-            FileTabsPlacement::Tabs => match self.shown_tab() {
-                ShownTab::File(path) => Some(path),
-                _ => None,
-            },
-        }
-    }
-
-    /// Whether the file at `path` is the tab on screen, in the main tab bar
-    /// or in the file pane.
-    fn file_tab_active(&self, path: &Path) -> bool {
-        self.visible_file().as_deref() == Some(path)
-    }
-
-    /// Moves the open files between the main tab bar and their own pane when
-    /// the setting changes; open tabs and the active file stay.
-    fn apply_file_tabs_placement(&mut self, cx: &mut Context<Self>) {
-        match self.file_tabs_placement {
-            FileTabsPlacement::Tabs => {
-                // Settings or Search stays in front, so a switch made on the
-                // Settings page keeps it open; the file tab waits behind it.
-                if let Some(path) = self.active_file.clone()
-                    && !self.showing_settings()
-                    && !self.search_open
-                {
-                    self.activate_file(path, cx);
-                    return;
-                }
-            }
-            FileTabsPlacement::Pane => {
-                if self.active_file.is_none() {
-                    self.active_file = self.file_tabs.first().map(|tab| tab.path.clone());
-                }
-                // The main area comes back to the chat, or the hub itself.
-                self.focus_active_chat = true;
-                self.focus_active_file = false;
-            }
-        }
-        cx.notify();
+    fn chat_by_entity_id(&self, id: gpui::EntityId) -> Option<Entity<ChatView>> {
+        self.workspaces.iter().find_map(|entry| {
+            entry
+                .chats
+                .iter()
+                .find(|chat| chat.view.entity_id() == id)
+                .map(|chat| chat.view.clone())
+        })
     }
 
     fn activate(&mut self, view: Entity<ChatView>, cx: &mut Context<Self>) {
+        let id = view.entity_id();
+        self.unread_done.remove(&id);
         self.settings_active = false;
         self.search_open = false;
-        if self.file_tabs_placement == FileTabsPlacement::Tabs {
-            self.active_file = None;
-        }
         self.active_chat = Some(view);
+        if !self.navigating_history {
+            self.session_history.visit(id);
+        }
         self.focus_active_chat = true;
-        self.focus_active_file = false;
         self.notice = None;
+        self.dismiss_inspector_menus();
         cx.notify();
     }
 
-    fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.file_tabs.iter().any(|tab| tab.path == path) {
-            let view = cx.new(|cx| FileView::new(path.clone(), cx));
-            self.file_tabs.push(OpenFile {
-                path: path.clone(),
-                view,
-            });
-        }
-        self.activate_file(path, cx);
-    }
-
-    fn activate_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.file_tabs_placement == FileTabsPlacement::Tabs {
-            self.settings_active = false;
-            self.search_open = false;
-            self.notice = None;
-        }
-        self.active_file = Some(path);
-        self.focus_active_file = true;
-        self.focus_active_chat = false;
-        cx.notify();
-    }
-
-    fn focus_file(&self, window: &mut Window, cx: &App) {
-        match self
-            .active_file
-            .as_ref()
-            .and_then(|path| self.file_tabs.iter().find(|tab| &tab.path == path))
-        {
-            Some(tab) => window.focus(&tab.view.read(cx).focus_handle(cx)),
-            None => window.focus(&self.focus_handle),
+    fn history_back(&mut self, _: &HistoryBack, _: &mut Window, cx: &mut Context<Self>) {
+        while let Some(target_id) = self.session_history.back() {
+            if let Some(view) = self.chat_by_entity_id(target_id) {
+                self.navigating_history = true;
+                self.activate(view, cx);
+                self.navigating_history = false;
+                return;
+            }
+            self.session_history.remove(target_id);
         }
     }
 
-    fn close_file_tab(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(index) = self.file_tabs.iter().position(|tab| tab.path == path) else {
-            return;
-        };
-        // The neighbour as the tabs stand, which is not the order they opened.
-        let files: Vec<PathBuf> = self
-            .all_tabs()
-            .into_iter()
-            .filter_map(|tab| match tab {
-                Tab::File(path) => Some(path),
-                _ => None,
-            })
-            .collect();
-        let neighbour = files
-            .iter()
-            .position(|file| file == path)
-            .and_then(|place| {
-                files
-                    .get(place + 1)
-                    .or_else(|| files.get(place.checked_sub(1)?))
-                    .cloned()
-            });
-        self.file_tabs.remove(index);
-        self.tab_order
-            .retain(|tab| !matches!(tab, Tab::File(closed) if closed == path));
-        if self.active_file.as_deref() == Some(path) {
-            // The neighbour tab takes its place, then the session behind it.
-            self.active_file = neighbour;
-            match self.file_tabs_placement {
-                FileTabsPlacement::Tabs => {
-                    if !self.showing_settings() && !self.search_open {
-                        self.focus_active_chat = false;
-                        if self.active_file.is_some() {
-                            self.focus_active_file = true;
-                        } else {
-                            self.focus_active_chat = true;
+    fn history_forward(&mut self, _: &HistoryForward, _: &mut Window, cx: &mut Context<Self>) {
+        while let Some(target_id) = self.session_history.forward() {
+            if let Some(view) = self.chat_by_entity_id(target_id) {
+                self.navigating_history = true;
+                self.activate(view, cx);
+                self.navigating_history = false;
+                return;
+            }
+            self.session_history.remove(target_id);
+        }
+    }
+
+    fn on_diff_event(
+        &mut self,
+        _: Entity<DiffPanel>,
+        event: &DiffEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DiffEvent::SendReviewComments { items } => {
+                if let Some(chat) = self.active_chat.clone() {
+                    let items = items.clone();
+                    chat.update(cx, |chat, cx| {
+                        for item in items {
+                            chat.add_pending_annotation(
+                                AnnotationSource::Diff {
+                                    path: item.path,
+                                    line: item.line,
+                                },
+                                item.quote,
+                                item.comment,
+                                cx,
+                            );
                         }
-                    }
-                }
-                FileTabsPlacement::Pane => {
-                    self.focus_active_chat = false;
-                    if self.active_file.is_some() {
-                        self.focus_active_file = true;
-                    } else {
-                        // The pane is gone: the keyboard goes back to main.
-                        self.focus_active_chat = true;
-                    }
+                    });
+                    self.activate(chat, cx);
                 }
             }
+            DiffEvent::ShowAllChanges => {
+                self.open_inspector_tab(InspectorTab::Changes, cx);
+            }
         }
-        cx.notify();
     }
 
     fn on_chat_event(&mut self, chat: Entity<ChatView>, event: &ChatEvent, cx: &mut Context<Self>) {
@@ -2454,12 +2309,7 @@ impl HubView {
                 self.open_session(&workspace, file, cx);
             }
             ChatEvent::OpenFile { path, line } => {
-                self.open_file(path.clone(), cx);
-                if let Some(line) = *line
-                    && let Some(tab) = self.file_tabs.iter().find(|tab| tab.path == *path)
-                {
-                    tab.view.update(cx, |view, cx| view.go_to_line(line, cx));
-                }
+                self.open_inspector_file(path.clone(), *line, cx);
             }
             ChatEvent::FileMissing(path) => {
                 let file = crate::sessions::display_path(path);
@@ -2471,6 +2321,10 @@ impl HubView {
                 self.start_chat(&workspace, None, cx);
             }
             ChatEvent::Settled => {
+                if self.active_chat.as_ref() != Some(&chat) {
+                    self.unread_done.insert(chat.entity_id());
+                    cx.notify();
+                }
                 // The run is written to disk now; refresh titles and order.
                 let workspace = chat.read(cx).workspace().to_path_buf();
                 self.load_sessions(&workspace, cx);
@@ -2481,8 +2335,59 @@ impl HubView {
                 if self.files_panel.read(cx).workspace() == Some(workspace.as_path()) {
                     self.refresh_files(cx);
                 }
-                self.refresh_visible_file_changes(cx);
+                self.refresh_visible_inspector(cx);
             }
+            ChatEvent::ReviewChanges => {
+                self.open_inspector_tab(InspectorTab::Changes, cx);
+            }
+            ChatEvent::OpenTurnReview { paths, prompt } => {
+                self.open_inspector_turn_review(paths.clone(), prompt.clone(), cx);
+            }
+            ChatEvent::OpenSessionInfo => {
+                self.open_inspector_tab(InspectorTab::SessionInfo, cx);
+            }
+            ChatEvent::OpenTerminal => {
+                let existing = self
+                    .current_inspector_pool()
+                    .workspace
+                    .tabs()
+                    .iter()
+                    .rev()
+                    .find(|t| matches!(t, InspectorTab::Terminal(_)))
+                    .cloned();
+                match existing {
+                    Some(tab) => self.open_inspector_tab(tab, cx),
+                    None => {
+                        let _ = self.open_new_terminal_tab(cx);
+                    }
+                }
+            }
+            ChatEvent::SwitchProject(workspace) => {
+                let workspace = workspace.clone();
+                self.start_chat(&workspace, None, cx);
+            }
+            ChatEvent::AddProject => {
+                self.start_add_workspace(cx);
+            }
+            ChatEvent::OpenWorktreeManager(repo) => {
+                self.pending_worktree_popover = Some(repo.clone());
+                cx.notify();
+            }
+            ChatEvent::WorktreePromoted {
+                worktree_path,
+                branch,
+            } => {
+                self.add_workspace(worktree_path.clone(), cx);
+                self.notice = Some((
+                    t!("worktree-created", branch = branch.clone()),
+                    Color::Success,
+                ));
+                cx.notify();
+            }
+            ChatEvent::AskSidecar { source_label, body } => {
+                self.open_sidecar_with_context(source_label.clone(), body.clone(), cx);
+            }
+            ChatEvent::ToggleSidecarLink(_) | ChatEvent::SendConclusionToMain(_) => {}
         }
     }
 
@@ -2511,7 +2416,6 @@ impl HubView {
             "expandDetails": cx.global::<DetailsExpanded>().expanded,
             "treePreviewHeight": cx.global::<TreePreviewHeight>().0,
             "docks": self.docks.to_json(),
-            "filePaneWidth": self.file_pane_width,
             "hiddenSessions": self.hidden_sessions.iter().collect::<Vec<_>>(),
             "workspaces": self
                 .workspaces
@@ -2618,707 +2522,87 @@ impl HubView {
             ));
         v_flex()
             .size_full()
+            .children(self.render_worktree_popover(cx))
             .child(projects)
             .child(self.render_installation_status(cx))
             .into_any_element()
     }
 
-    /// Both docks are plain sidebars, flush with the window edges.
-    fn render_dock(
-        &self,
-        side: DockSide,
-        corners: gpui::Corners<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let dock = self.docks.dock(side);
-        if !dock.is_shown() {
-            return None;
-        }
-        let active = dock.active?;
-        let colors = cx.theme().colors.clone();
-        let content = match active {
-            PanelKind::Sessions => self.render_sessions_panel(cx),
-            PanelKind::Files => AnyView::from(self.files_panel.clone())
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
-            PanelKind::Diff => AnyView::from(self.diff_panel.clone())
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
-        };
-        let body = v_flex()
-            .size_full()
-            .child(self.render_dock_header(side, cx))
-            .child(v_flex().flex_1().min_h(px(0.)).child(content));
-        let handle = div()
-            .id(match side {
-                DockSide::Left => "left-dock-resize",
-                DockSide::Right => "right-dock-resize",
-            })
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .w(px(5.))
-            .map(|this| match side {
-                DockSide::Left => this.right_0(),
-                DockSide::Right => this.left_0(),
-            })
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.resizing = Some(Resize::Dock(side));
-                    cx.stop_propagation();
-                }),
-            );
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .w(px(dock.width))
-                .h_full()
-                .bg(colors.panel_background)
-                .map(|this| match side {
-                    DockSide::Left => this.rounded_bl(corners.bottom_left),
-                    DockSide::Right => this.rounded_br(corners.bottom_right),
-                })
-                .border_color(colors.border_variant)
-                .map(|this| match side {
-                    DockSide::Left => this.border_r_1(),
-                    DockSide::Right => this.border_l_1(),
-                })
-                .child(body)
-                .child(handle)
-                .into_any_element(),
-        )
-    }
-
-    /// Everything that is open, in one strip. Hidden while nothing is.
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let colors = cx.theme().colors.clone();
-        let tabs: Vec<AnyElement> = self
-            .tabs()
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, tab)| self.render_tab(tab, Some(index + 1), cx))
-            .collect();
-        let sessions = self.open_chats().len();
-        if tabs.is_empty() {
-            return None;
-        }
-        let close_all = (sessions > 1).then(|| {
-            div()
-                .flex_none()
-                .h_full()
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .border_r_1()
-                .border_b_1()
-                .border_color(colors.border_variant)
-                .child(
-                    IconButton::new("close-all-tabs", IconName::CloseAll)
-                        .size(ButtonSize::Compact)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text(t!("hub-close-all-sessions")))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.confirm_close_all(window, cx);
-                        })),
-                )
+    fn schedule_save_layout(&mut self, cx: &mut Context<Self>) {
+        self._save_layout_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| this.save(cx));
         });
-        Some(
-            h_flex()
-                .id("session-tabs")
-                .flex_none()
-                .w_full()
-                .h(ui_px(TAB_BAR_HEIGHT, cx))
-                .bg(colors.panel_background)
-                .overflow_x_scroll()
-                .children(close_all)
-                .children(tabs)
-                // Fills the rest of the strip and carries its bottom border.
-                // Dropping a tab here moves it to the end.
-                .child(self.render_tab_bar_end(false, cx))
-                .into_any_element(),
-        )
     }
 
-    /// The free room after the tabs: a tab dropped there goes last.
-    fn render_tab_bar_end(&self, in_pane: bool, cx: &mut Context<Self>) -> AnyElement {
-        let strip = if in_pane {
-            self.pane_tabs()
-        } else {
-            self.tabs()
-        };
-        div()
-            .id(if in_pane {
-                "file-pane-tabs-end"
-            } else {
-                "session-tabs-end"
-            })
-            .can_drop(move |dragged, _, _| {
-                dragged
-                    .downcast_ref::<DraggedTab>()
-                    .is_some_and(|dragged| strip.contains(&dragged.tab))
-            })
-            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
-                this.move_tab(&dragged.tab, None, cx);
-            }))
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .border_b_1()
-            .border_color(cx.theme().colors.border_variant)
-            .into_any_element()
-    }
-
-    /// Width of the file pane, in pixels, for the given window width.
-    fn file_pane_width(&self, viewport_width: f32) -> f32 {
-        effective_file_pane_width(
-            self.file_pane_width,
-            viewport_width,
-            self.shown_dock_width(DockSide::Left),
-            self.shown_dock_width(DockSide::Right),
-            MAIN_MIN_WIDTH,
-            FILE_PANE_MIN_WIDTH,
-            FILE_PANE_MAX_WIDTH,
-        )
-    }
-
-    fn shown_dock_width(&self, side: DockSide) -> f32 {
-        let dock = self.docks.dock(side);
-        if dock.is_shown() { dock.width } else { 0. }
-    }
-
-    /// Files opened from the Files panel in a pane of their own, to the right
-    /// of the main area.
-    fn render_file_pane(
+    /// Left sidebar hosting Projects & Sessions, flush with the left window edge.
+    fn render_left_sidebar(
         &self,
         corners: gpui::Corners<Pixels>,
-        viewport_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.file_tabs_placement != FileTabsPlacement::Pane || self.file_tabs.is_empty() {
+        if !self.docks.left.open {
             return None;
         }
         let colors = cx.theme().colors.clone();
-        let tabs: Vec<AnyElement> = self
-            .pane_tabs()
-            .into_iter()
-            .filter_map(|tab| self.render_tab(tab, None, cx))
-            .collect();
-        let body = self
-            .active_file
-            .as_ref()
-            .and_then(|path| self.file_tabs.iter().find(|tab| &tab.path == path))
-            .map_or_else(
-                || div().into_any_element(),
-                |tab| {
-                    div()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .child(
-                            AnyView::from(tab.view.clone())
-                                .cached(StyleRefinement::default().size_full()),
-                        )
-                        .into_any_element()
-                },
-            );
-        let handle = div()
-            .id("file-pane-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left_0()
-            .w(px(5.))
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.resizing = Some(Resize::FilePane);
-                    cx.stop_propagation();
-                }),
-            );
-        let rounded_br = !self.docks.dock(DockSide::Right).is_shown();
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .w(px(self.file_pane_width(viewport_width)))
-                .h_full()
-                .bg(colors.panel_background)
-                .when(rounded_br, |this| this.rounded_br(corners.bottom_right))
-                .border_l_1()
-                .border_color(colors.border_variant)
-                .child(
-                    v_flex()
-                        .size_full()
-                        .child(
-                            h_flex()
-                                .id("file-pane-tabs")
-                                .flex_none()
-                                .w_full()
-                                .h(ui_px(TAB_BAR_HEIGHT, cx))
-                                .bg(colors.panel_background)
-                                .overflow_x_scroll()
-                                .children(tabs)
-                                .child(self.render_tab_bar_end(true, cx)),
-                        )
-                        .child(body),
-                )
-                .child(handle)
-                .into_any_element(),
-        )
-    }
-
-    /// Every open tab, in order: as dragged, else sessions as in the
-    /// sidebar, then files, search and Settings.
-    fn all_tabs(&self) -> Vec<Tab> {
-        let chats = self
-            .workspaces
-            .iter()
-            .flat_map(|entry| &entry.chats)
-            .map(|chat| Tab::Chat(chat.view.entity_id()));
-        let files = self
-            .file_tabs
-            .iter()
-            .map(|file| Tab::File(file.path.clone()));
-        let mut tabs: Vec<Tab> = chats
-            .chain(files)
-            .chain(self.search_tab.then_some(Tab::Search))
-            .chain(self.settings_page.is_some().then_some(Tab::Settings))
-            .collect();
-        // Stable: tabs never dragged keep their order, at the end.
-        tabs.sort_by_key(|tab| {
-            self.tab_order
-                .iter()
-                .position(|ordered| ordered == tab)
-                .unwrap_or(usize::MAX)
-        });
-        tabs
-    }
-
-    /// The tabs of the main tab bar.
-    fn tabs(&self) -> Vec<Tab> {
-        let files_here = self.file_tabs_placement == FileTabsPlacement::Tabs;
-        let mut tabs = self.all_tabs();
-        tabs.retain(|tab| files_here || !matches!(tab, Tab::File(_)));
-        tabs
-    }
-
-    /// The tabs of the file pane.
-    fn pane_tabs(&self) -> Vec<Tab> {
-        let files_there = self.file_tabs_placement == FileTabsPlacement::Pane;
-        let mut tabs = self.all_tabs();
-        tabs.retain(|tab| files_there && matches!(tab, Tab::File(_)));
-        tabs
-    }
-
-    /// Moves a tab to `target`'s place, or to the end of its tab bar.
-    fn move_tab(&mut self, tab: &Tab, target: Option<&Tab>, cx: &mut Context<Self>) {
-        let (main, pane) = (self.tabs(), self.pane_tabs());
-        let (mut strip, other) = if main.contains(tab) {
-            (main, pane)
-        } else {
-            (pane, main)
-        };
-        if move_to(&mut strip, tab, target) {
-            // The two bars have no tab in common, so their order does not mix.
-            strip.extend(other);
-            self.tab_order = strip;
-            cx.notify();
-        }
-    }
-
-    fn chat_of_tab(&self, id: gpui::EntityId) -> Option<(SharedString, Entity<ChatView>)> {
-        self.workspaces.iter().find_map(|entry| {
-            let chat = entry
-                .chats
-                .iter()
-                .find(|chat| chat.view.entity_id() == id)?;
-            Some((entry.name.clone(), chat.view.clone()))
-        })
-    }
-
-    fn activate_tab(&mut self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        match tab {
-            Tab::Chat(id) => {
-                if let Some((_, view)) = self.chat_of_tab(*id) {
-                    self.activate(view, cx);
-                }
-            }
-            Tab::File(path) => self.activate_file(path.clone(), cx),
-            Tab::Search => self.open_session_search(&SearchSessions, window, cx),
-            Tab::Settings => self.open_settings(&OpenSettings, window, cx),
-        }
-    }
-
-    fn close_tab(&mut self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        match tab {
-            Tab::Chat(id) => {
-                if let Some((_, view)) = self.chat_of_tab(*id) {
-                    self.confirm_close(view, window, cx);
-                }
-            }
-            Tab::File(path) => self.close_file_tab(path, cx),
-            Tab::Search => self.close_session_search(cx),
-            Tab::Settings => self.close_settings(cx),
-        }
-    }
-
-    fn tab_face(&self, tab: &Tab, cx: &App) -> Option<TabFace> {
-        let icon = |name: IconName| {
-            Icon::new(name)
-                .size(IconSize::XSmall)
-                .color(Color::Muted)
-                .into_any_element()
-        };
-        Some(match tab {
-            Tab::Chat(id) => {
-                let (project, view) = self.chat_of_tab(*id)?;
-                let chat = view.read(cx);
-                let title = chat.title();
-                TabFace {
-                    tooltip: Some(format!("{project} › {title}")),
-                    title,
-                    marker: match chat.status() {
-                        _ if chat.asks() => Indicator::dot(Color::Warning).into_any_element(),
-                        ChatStatus::Busy => Spinner::new()
-                            .size(IconSize::XSmall)
-                            .color(Color::Accent)
-                            .into_any_element(),
-                        ChatStatus::Stopped => Indicator::dot(Color::Error).into_any_element(),
-                        ChatStatus::Ready => icon(IconName::Message),
-                    },
-                    is_active: matches!(self.shown_tab(), ShownTab::Chat(chat) if chat == view),
-                    close: t!("hub-close-session"),
-                }
-            }
-            Tab::File(path) => {
-                let open: Vec<PathBuf> = self
-                    .file_tabs
-                    .iter()
-                    .map(|file| file.path.clone())
-                    .collect();
-                TabFace {
-                    title: file_tab_title(path, &open),
-                    tooltip: Some(sessions::display_path(path)),
-                    marker: icon(IconName::File),
-                    is_active: self.file_tab_active(path),
-                    close: t!("hub-close-file"),
-                }
-            }
-            Tab::Search => TabFace {
-                title: self
-                    .search
-                    .as_ref()
-                    .and_then(|page| page.tab_title())
-                    .unwrap_or_else(|| t!("search-title")),
-                tooltip: Some(t!("search-title")),
-                marker: icon(IconName::Search),
-                is_active: matches!(self.shown_tab(), ShownTab::Search),
-                close: t!("search-close-search"),
-            },
-            Tab::Settings => TabFace {
-                title: t!("hub-settings"),
-                tooltip: None,
-                marker: icon(IconName::Settings),
-                is_active: self.showing_settings(),
-                close: t!("hub-close-settings"),
-            },
-        })
-    }
-
-    /// Click shows the tab, dragging moves it, a middle click or its button
-    /// closes it. `number` is its place in the main tab bar, for ⌘1…⌘9.
-    fn render_tab(
-        &self,
-        tab: Tab,
-        number: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let colors = cx.theme().colors.clone();
-        let TabFace {
-            title,
-            tooltip,
-            marker,
-            is_active,
-            close,
-        } = self.tab_face(&tab, cx)?;
-        let group = tab.element_id("tab");
-        let dragged = DraggedTab {
-            tab: tab.clone(),
-            title: title.clone().into(),
-        };
-        let drop_target = colors.text_accent.opacity(0.12);
-        let strip = if number.is_some() {
-            self.tabs()
-        } else {
-            self.pane_tabs()
-        };
-        // While ⌘ is held, the shortcut takes the close button's place.
-        let end = match number.filter(|number| self.command_held && *number <= 9) {
-            Some(number) => KeyHint::new(format!("⌘{number}")).into_any_element(),
-            None => div()
-                .flex_none()
-                .when(!is_active, |this| {
-                    this.opacity(0.)
-                        .group_hover(group.clone(), |style| style.opacity(1.))
-                })
-                .child(
-                    IconButton::new(
-                        ElementId::Name(tab.element_id("tab-close")),
-                        IconName::Close,
-                    )
-                    .size(ButtonSize::Compact)
-                    .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::with_optional_keys(
-                        close,
-                        is_active.then(|| "⌘W".into()),
-                    ))
-                    .on_click(cx.listener({
-                        let tab = tab.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(&tab, window, cx);
-                        }
-                    })),
-                )
-                .into_any_element(),
-        };
-        Some(
-            h_flex()
-                .id(ElementId::Name(group.clone()))
-                .group(group)
-                .flex_none()
-                .max_w(px(220.))
-                .h_full()
-                .pl(px(10.))
-                .pr(px(4.))
-                .gap(px(6.))
-                .border_r_1()
-                .border_color(colors.border_variant)
-                .cursor_pointer()
-                .map(|this| {
-                    if is_active {
-                        this.bg(colors.editor_background)
-                    } else {
-                        this.border_b_1()
-                            .hover(|style| style.bg(colors.ghost_element_hover))
-                    }
-                })
-                .when_some(tooltip, |this, tooltip| {
-                    this.tooltip(Tooltip::text(tooltip))
-                })
-                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                // Tabs move within their bar; onto itself is no move.
-                .can_drop({
-                    let tab = tab.clone();
-                    move |dragged, _, _| {
-                        dragged.downcast_ref::<DraggedTab>().is_some_and(|dragged| {
-                            dragged.tab != tab && strip.contains(&dragged.tab)
-                        })
-                    }
-                })
-                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(drop_target))
-                .on_drop(cx.listener({
-                    let tab = tab.clone();
-                    move |this, dragged: &DraggedTab, _, cx| {
-                        this.move_tab(&dragged.tab, Some(&tab), cx);
-                    }
-                }))
-                .on_click(cx.listener({
-                    let tab = tab.clone();
-                    move |this, _, window, cx| this.activate_tab(&tab, window, cx)
-                }))
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close_tab(&tab, window, cx)),
-                )
-                .child(div().flex_none().child(marker))
-                .child(
-                    div().min_w(px(0.)).child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .color(if is_active {
-                                Color::Default
-                            } else {
-                                Color::Muted
-                            })
-                            .truncate(),
-                    ),
-                )
-                .child(end)
-                .into_any_element(),
-        )
-    }
-
-    /// A dock with one panel shows its title; with several, a tab per panel.
-    /// Right-click a tab or the title to move the panel.
-    fn render_dock_header(&self, side: DockSide, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let dock = self.docks.dock(side);
-        let active = dock.active;
-        let tabbed = dock.panels.len() > 1;
-        let title =
-            if tabbed {
-                h_flex()
-                    .gap(px(2.))
-                    .children(dock.panels.iter().map(|&kind| {
-                        let selected = active == Some(kind);
-                        h_flex()
-                            .id(ElementId::Name(format!("dock-tab:{kind:?}").into()))
-                            .flex_none()
-                            .h(ui_px(24., cx))
-                            .px(px(6.))
-                            .gap(px(5.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .when(selected, |this| this.bg(colors.ghost_element_selected))
-                            .hover(|style| style.bg(colors.ghost_element_hover))
-                            .when(!selected, |this| this.tooltip(Tooltip::text(kind.title())))
-                            .on_click(cx.listener(move |this, _, _, cx| this.show_panel(kind, cx)))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.open_panel_menu(kind, event.position, cx);
-                                }),
-                            )
-                            .child(Icon::new(kind.icon()).size(IconSize::Small).color(
-                                if selected {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                },
-                            ))
-                            .when(selected, |this| {
-                                this.child(
-                                    Label::new(kind.title())
-                                        .size(LabelSize::Small)
-                                        .weight(FontWeight::MEDIUM),
-                                )
-                            })
-                    }))
-                    .into_any_element()
-            } else {
-                Label::new(active.map(PanelKind::title).unwrap_or_default())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .weight(FontWeight::MEDIUM)
-                    .into_any_element()
-            };
-        let actions = (active == Some(PanelKind::Sessions)).then(|| {
-            h_flex()
-                .gap(px(2.))
-                .child(
-                    IconButton::new("search-sessions", IconName::Search)
-                        .tooltip(Tooltip::with_keys(t!("hub-search-sessions"), "⌘⇧F"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_session_search(&SearchSessions, window, cx)
-                        })),
-                )
-                .child(
-                    IconButton::new("add-workspace", IconName::Plus)
-                        .tooltip(Tooltip::with_keys(t!("hub-add-project"), "⌘O"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prompt_add_workspace(&AddWorkspace, window, cx)
-                        })),
-                )
-        });
-        h_flex()
-            .id(match side {
-                DockSide::Left => "left-dock-header",
-                DockSide::Right => "right-dock-header",
-            })
+        let header = h_flex()
+            .id("left-dock-header")
             .flex_none()
             .h(ui_px(40., cx))
-            .pl(px(if tabbed { 8. } else { 12. }))
+            .pl(px(12.))
             .pr(px(8.))
             .gap(px(4.))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if let Some(kind) = active {
-                        this.open_panel_menu(kind, event.position, cx);
-                    }
-                }),
+            .child(
+                div().flex_1().min_w(px(0.)).flex().child(
+                    Label::new(t!("panel-projects"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .weight(FontWeight::MEDIUM),
+                ),
             )
-            .child(div().flex_1().min_w(px(0.)).flex().child(title))
-            .children(actions)
-            .into_any_element()
-    }
-
-    fn open_panel_menu(
-        &mut self,
-        kind: PanelKind,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.panel_menu = Some(PanelMenu { kind, position });
-        cx.notify();
-    }
-
-    fn render_panel_menu(&self, menu: &PanelMenu, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let kind = menu.kind;
-        let target = self.docks.side_of(kind).other();
-        let item = |id: &'static str, icon: IconName, label: String| {
-            h_flex()
-                .id(id)
-                .h(ui_px(28., cx))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.element_hover))
-                .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Default))
-                .child(Label::new(label).size(LabelSize::Small))
-        };
-        let move_item = match target {
-            DockSide::Left => item(
-                "menu-move-panel",
-                IconName::PanelLeft,
-                t!("hub-move-to-the-left"),
-            ),
-            DockSide::Right => item(
-                "menu-move-panel",
-                IconName::PanelRight,
-                t!("hub-move-to-the-right"),
-            ),
-        }
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.panel_menu = None;
-            this.move_panel(kind, target, cx);
-        }));
-        let hide = item("menu-hide-panel", IconName::Close, t!("hub-hide-panel")).on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.panel_menu = None;
-                let side = this.docks.side_of(kind);
-                this.set_dock_open(side, false, cx);
-            }),
-        );
-        deferred(
-            anchored().position(menu.position).child(
+            .child(
+                h_flex()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new("search-sessions", IconName::Search)
+                            .tooltip(Tooltip::with_keys(t!("hub-search-sessions"), "⌘⇧F"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_session_search(&SearchSessions, window, cx)
+                            })),
+                    )
+                    .child(
+                        IconButton::new("add-workspace", IconName::Plus)
+                            .tooltip(Tooltip::with_keys(t!("hub-add-project"), "⌘O"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_add_workspace(&AddWorkspace, window, cx)
+                            })),
+                    ),
+            );
+        let body = v_flex()
+            .size_full()
+            .child(header)
+            .child(
                 v_flex()
-                    .id("panel-menu")
-                    .w(px(180.))
-                    .p(px(4.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.elevated_surface_background)
-                    .shadow_lg()
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.panel_menu = None;
-                        cx.notify();
-                    }))
-                    .child(move_item)
-                    .child(hide),
-            ),
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_sessions_panel(cx)),
+            );
+        Some(
+            div()
+                .relative()
+                .size_full()
+                .bg(colors.panel_background)
+                .rounded_bl(corners.bottom_left)
+                .child(body)
+                .into_any_element(),
         )
-        .with_priority(1)
-        .into_any_element()
+    }
+
+    pub(super) fn shown_dock_width(&self, side: DockSide) -> f32 {
+        let dock = self.docks.dock(side);
+        if dock.open { dock.width } else { 0. }
     }
 
     /// What the macOS menu bar holds, for platforms without one.
@@ -3364,50 +2648,43 @@ impl HubView {
         deferred(
             anchored()
                 .position(position)
-                .anchor(gpui::Corner::TopRight)
+                .anchor(gpui::Anchor::TopRight)
+                .snap_to_window_with_margin(px(8.))
                 .child(
-                    v_flex()
-                        .id("app-menu")
-                        .w(px(220.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.elevated_surface_background)
-                        .shadow_lg()
-                        .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.app_menu = None;
-                            cx.notify();
-                        }))
-                        .child(settings)
-                        .child(updates)
-                        .child(about)
-                        .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
-                        .child(quit),
+                    gpuicn::theme::primitives::surface::menu(
+                        v_flex().id("app-menu").w(px(220.)).occlude(),
+                        cx.ui_theme(),
+                    )
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.app_menu = None;
+                        cx.notify();
+                    }))
+                    .child(settings)
+                    .child(updates)
+                    .child(about)
+                    .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
+                    .child(quit),
                 ),
         )
         .with_priority(1)
         .into_any_element()
     }
 
-    fn move_panel(&mut self, kind: PanelKind, to: DockSide, cx: &mut Context<Self>) {
-        self.docks.move_panel(kind, to);
-        self.save(cx);
-        self.refresh_visible_panels(cx);
-        cx.notify();
-    }
-
-    fn set_dock_open(&mut self, side: DockSide, open: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_dock_open(&mut self, side: DockSide, open: bool, cx: &mut Context<Self>) {
         let dock = self.docks.dock_mut(side);
-        if dock.panels.is_empty() || dock.open == open {
+        if dock.open == open {
             return;
         }
         dock.open = open;
+        if side == DockSide::Right {
+            self.dismiss_inspector_menus();
+        }
         if open {
-            self.refresh_visible_panels(cx);
+            if side == DockSide::Right {
+                self.refresh_visible_inspector(cx);
+            }
         } else {
-            // The keyboard may have been inside the closed panel.
+            self.sync_visible_file_watchers(cx);
             self.focus_active_chat = true;
         }
         self.save(cx);
@@ -3424,42 +2701,42 @@ impl HubView {
         self.set_dock_open(DockSide::Right, open, cx);
     }
 
-    /// Shows the panel, or hides its dock when the panel is already showing.
-    fn toggle_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
-        if self.docks.is_visible(kind) {
-            let side = self.docks.side_of(kind);
-            self.set_dock_open(side, false, cx);
-        } else {
-            self.show_panel(kind, cx);
-        }
-    }
-
     fn toggle_files(&mut self, _: &ToggleFiles, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(PanelKind::Files, cx);
+        if self.docks.right.open
+            && self.current_inspector_pool().workspace.active() == Some(&InspectorTab::Files)
+        {
+            self.set_dock_open(DockSide::Right, false, cx);
+        } else {
+            self.open_inspector_tab(InspectorTab::Files, cx);
+        }
     }
 
     fn toggle_changes(&mut self, _: &ToggleChanges, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(PanelKind::Diff, cx);
+        if self.docks.right.open
+            && self.current_inspector_pool().workspace.active() == Some(&InspectorTab::Changes)
+        {
+            self.set_dock_open(DockSide::Right, false, cx);
+        } else {
+            self.open_inspector_tab(InspectorTab::Changes, cx);
+        }
     }
 
-    fn show_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
-        self.docks.show(kind);
-        self.save(cx);
-        match kind {
-            PanelKind::Files => self.refresh_files(cx),
-            PanelKind::Diff => self.refresh_diff(cx),
-            PanelKind::Sessions => {}
-        }
-        cx.notify();
+    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_or_focus_terminal_tab(window, cx);
+    }
+
+    fn toggle_sidecar(&mut self, _: &ToggleSidecar, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_or_focus_sidecar_tab(window, cx);
     }
 
     /// Follows the active session's project; reads the disk only while visible.
-    fn refresh_files(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_files(&mut self, cx: &mut Context<Self>) {
         let workspace = self
             .active_chat
             .as_ref()
             .map(|chat| chat.read(cx).workspace().to_path_buf());
-        let visible = self.docks.is_visible(PanelKind::Files);
+        let visible = self.docks.right.open
+            && self.current_inspector_pool().workspace.active() == Some(&InspectorTab::Files);
         self.files_panel.update(cx, |panel, cx| {
             panel.set_workspace(workspace, cx);
             if visible {
@@ -3469,34 +2746,19 @@ impl HubView {
     }
 
     /// Follows the active session's project; reads git only while visible.
-    fn refresh_diff(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_diff(&mut self, cx: &mut Context<Self>) {
         let workspace = self
             .active_chat
             .as_ref()
             .map(|chat| chat.read(cx).workspace().to_path_buf());
-        let visible = self.docks.is_visible(PanelKind::Diff);
+        let visible = self.docks.right.open
+            && self.current_inspector_pool().workspace.active() == Some(&InspectorTab::Changes);
         self.diff_panel.update(cx, |panel, cx| {
             panel.set_workspace(workspace, cx);
             if visible {
                 panel.refresh(cx);
             }
         });
-    }
-
-    fn refresh_visible_panels(&mut self, cx: &mut Context<Self>) {
-        self.refresh_files(cx);
-        self.refresh_diff(cx);
-        self.refresh_visible_file_changes(cx);
-    }
-
-    /// Reloads the change marks of the file tab on screen.
-    fn refresh_visible_file_changes(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.visible_file() else {
-            return;
-        };
-        if let Some(tab) = self.file_tabs.iter().find(|tab| tab.path == path) {
-            tab.view.update(cx, |view, cx| view.refresh_changes(cx));
-        }
     }
 
     fn render_workspace(
@@ -3571,6 +2833,20 @@ impl HubView {
                             let path = path.clone();
                             move |this, _, window, cx| {
                                 this.reload(Reload::Project(path.clone()), window, cx)
+                            }
+                        })),
+                )
+            })
+            .when(!remote_path::is_remote(&path), |this| {
+                this.child(
+                    IconButton::new(("worktree-btn", index), IconName::Fork)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(t!("worktree-create-tooltip")))
+                        .on_click(cx.listener({
+                            let path = path.clone();
+                            move |this, _, window, cx| {
+                                this.open_worktree_popover(path.clone(), window, cx)
                             }
                         })),
                 )
@@ -3811,13 +3087,6 @@ impl HubView {
         rows
     }
 
-    /// ⌘1…⌘9: switches to the n-th tab.
-    fn select_tab(&mut self, action: &SelectTab, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs().get(action.index.saturating_sub(1)).cloned() {
-            self.activate_tab(&tab, window, cx);
-        }
-    }
-
     fn render_session_row(&self, row: SessionRow, cx: &mut Context<Self>) -> AnyElement {
         let is_active = row
             .open_chat
@@ -3842,9 +3111,13 @@ impl HubView {
         let is_busy = row.file.as_ref().is_some_and(|file| {
             self.opening_session.as_ref() == Some(file) || self.renaming_sessions.contains(file)
         });
+        let unread_done = row
+            .open_chat
+            .as_ref()
+            .is_some_and(|view| self.unread_done.contains(&view.entity_id()));
 
-        // Orange: waits for the person. A spinner: works in an open tab.
-        // Green: works on its machine without one. Grey: open, nothing to do.
+        // Orange: waits for approval/answer. Blue: finished in background.
+        // Spinner: works in an open tab. Green: works elsewhere. Grey: open, idle.
         let marker = if asks {
             Indicator::dot(Color::Warning).into_any_element()
         } else if is_running && !is_running_here && !is_busy {
@@ -3858,6 +3131,8 @@ impl HubView {
                     Color::Muted
                 })
                 .into_any_element()
+        } else if unread_done {
+            Indicator::dot(Color::Accent).into_any_element()
         } else if row.open_chat.is_some() {
             Indicator::dot(Color::Muted).into_any_element()
         } else {
@@ -4140,17 +3415,14 @@ impl HubView {
         }));
 
         deferred(
-            anchored().position(menu.position).child(
-                v_flex()
-                    .id("session-menu")
-                    .w(px(190.))
-                    .p(px(4.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.elevated_surface_background)
-                    .shadow_lg()
-                    .occlude()
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    gpuicn::theme::primitives::surface::menu(
+                        v_flex().id("session-menu").w(px(190.)).occlude(),
+                        cx.ui_theme(),
+                    )
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.session_menu = None;
                         cx.notify();
@@ -4161,7 +3433,7 @@ impl HubView {
                     .children(stop)
                     .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
                     .child(delete),
-            ),
+                ),
         )
         .with_priority(1)
         .into_any_element()
@@ -4173,7 +3445,7 @@ impl HubView {
             input.set_text(row.title.clone(), cx);
             input
         });
-        window.focus(&input.read(cx).focus_handle(cx));
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         input.update(cx, |input, cx| input.select_all_text(cx));
         self.renaming = Some(Renaming { row, input });
         cx.notify();
@@ -4248,71 +3520,17 @@ impl HubView {
         cx.notify();
     }
 
-    /// ⌘W: closes the tab on screen; in the file pane the file tab that has
-    /// the keyboard.
+    /// ⌘W outside the focused right Inspector: closes Settings/Search or the active chat.
     fn close_active_chat(&mut self, _: &CloseChat, window: &mut Window, cx: &mut Context<Self>) {
-        let pane_focused = self.file_tabs_placement == FileTabsPlacement::Pane
-            && self
-                .active_file
-                .as_ref()
-                .and_then(|path| self.file_tabs.iter().find(|tab| &tab.path == path))
-                .is_some_and(|tab| {
-                    tab.view
-                        .read(cx)
-                        .focus_handle(cx)
-                        .contains_focused(window, cx)
-                });
-        if pane_focused {
-            if let Some(path) = self.active_file.clone() {
-                self.close_file_tab(&path, cx);
-            }
-            return;
-        }
         match self.shown_tab() {
             ShownTab::Settings => self.close_settings(cx),
             ShownTab::Search => self.close_session_search(cx),
-            ShownTab::File(path) => self.close_file_tab(&path, cx),
             _ => {
                 if let Some(view) = self.active_chat.clone() {
                     self.confirm_close(view, window, cx);
                 }
             }
         }
-    }
-
-    /// Closes every open session, asking first while pi is working in any.
-    fn confirm_close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chats = self.open_chats();
-        let running = chats
-            .iter()
-            .filter(|chat| chat.read(cx).is_running() && !chat.read(cx).outlives_its_tab())
-            .count();
-        if running == 0 {
-            for chat in &chats {
-                self.close_chat(chat, true, cx);
-            }
-            return;
-        }
-        let question = t!("hub-close-all-question", count = running);
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            &question,
-            Some(&t!("hub-close-all-about")),
-            &[t!("hub-close-all").as_str(), t!("hub-cancel").as_str()],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await.ok() != Some(0) {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                for chat in &chats {
-                    this.close_chat(chat, true, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Closes an open session, asking first while pi is working in it.
@@ -4358,6 +3576,10 @@ impl HubView {
         else {
             return;
         };
+        let closed_id = view.entity_id();
+        self.session_history.remove(closed_id);
+        self.release_session_inspector(closed_id);
+        self.unread_done.remove(&closed_id);
         let entry = &mut self.workspaces[index];
         let position = entry.chats.iter().position(|chat| &chat.view == view);
         entry.chats.retain(|chat| &chat.view != view);
@@ -4870,7 +4092,11 @@ impl HubView {
         if self.settings_page.is_none() {
             self.settings_page = Some(SettingsPage {
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
-                code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
+                code_font: text_field(
+                    settings.buffer_font_family.clone(),
+                    crate::settings::DEFAULT_BUFFER_FONT,
+                    cx,
+                ),
                 plugin_fields: Default::default(),
                 setup_fields: Default::default(),
                 remote_fields: Default::default(),
@@ -4882,7 +4108,7 @@ impl HubView {
             self.ensure_remote_fields(cx);
         }
         self.ensure_providers(cx);
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -4962,13 +4188,10 @@ impl HubView {
         }
     }
 
-    /// Closes the Settings tab; the session behind it is on screen again.
+    /// Closes the Settings page; the session behind it is on screen again.
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings_page.take().is_some() {
-            self.tab_order.retain(|tab| *tab != Tab::Settings);
             let was_on_screen = std::mem::take(&mut self.settings_active);
-            // Closed from its tab while a session is on screen: typing there
-            // goes on undisturbed.
             if was_on_screen && !self.search_open {
                 self.focus_active_chat = true;
             }
@@ -5028,39 +4251,72 @@ impl HubView {
                 .child(div().min_w(px(0.)).child(control))
                 .into_any_element()
         };
-        // Each section is a card of its own under its title.
-        let section = |title: SharedString, rows: Vec<AnyElement>| {
+        // Each section is a Nova card under its title.
+        let section = |title: SharedString, rows: Vec<AnyElement>, cx: &App| {
             v_flex()
                 .pt(px(28.))
                 .gap(px(8.))
                 .child(Label::new(title).weight(FontWeight::SEMIBOLD))
                 .child(
-                    div()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.panel_background)
-                        .overflow_hidden()
-                        // The line under the last row falls on the frame.
-                        .child(v_flex().px(px(16.)).mb(px(-1.)).children(rows)),
+                    gpuicn::theme::primitives::surface::card(
+                        div().overflow_hidden(),
+                        cx.ui_theme(),
+                    )
+                    // The line under the last row falls on the frame.
+                    .child(v_flex().px(px(16.)).mb(px(-1.)).children(rows)),
                 )
                 .into_any_element()
         };
 
-        // A segmented control, as in Zed's settings.
-        let segmented =
-            |key: &'static str, options: Vec<(Value, String, bool)>, cx: &mut Context<Self>| {
+        // Segmented setting control backed by `gpuicn::toggle_group::ToggleGroup`
+        // for compact choices (<= 5 options), falling back to a wrapping chip bar
+        // for long lists like Languages.
+        let segmented = |group_id: &'static str,
+                         key: &'static str,
+                         options: Vec<(Value, String, bool)>,
+                         cx: &mut Context<Self>| {
+            if options.len() <= 5 {
+                use gpuicn::toggle_group::{ToggleGroup, ToggleGroupItem};
+                let selected_idx = options
+                    .iter()
+                    .position(|(_, _, selected)| *selected)
+                    .map(|idx| idx.to_string());
+                let values: Vec<Value> = options.iter().map(|(v, _, _)| v.clone()).collect();
+                let mut group = ToggleGroup::new(group_id).segmented(true);
+                if let Some(sel) = selected_idx {
+                    group = group.value([sel]);
+                }
+                for (idx, (_, label, _)) in options.into_iter().enumerate() {
+                    let item_id = ElementId::Name(format!("{group_id}-{idx}").into());
+                    group = group.item(
+                        ToggleGroupItem::new(item_id, idx.to_string())
+                            .aria_label(label.clone())
+                            .child(label),
+                    );
+                }
+                group
+                    .on_change(move |picked, _, cx| {
+                        if let Some(first) = picked.first()
+                            && let Ok(idx) = first.parse::<usize>()
+                            && let Some(val) = values.get(idx)
+                        {
+                            settings::set(cx, key, val.clone());
+                        }
+                    })
+                    .into_any_element()
+            } else {
                 h_flex()
-                    .when(options.len() > 3, |this| this.flex_wrap().max_w(px(320.)))
+                    .flex_wrap()
+                    .max_w(px(320.))
                     .p(px(2.))
                     .gap(px(2.))
-                    .rounded(px(7.))
+                    .rounded(cx.ui_theme().radius.md)
                     .border_1()
                     .border_color(colors.border_variant)
                     .bg(colors.element_background)
                     .children(options.into_iter().map(|(value, label, selected)| {
                         div()
-                            .id(ElementId::Name(format!("{key}-{label}").into()))
+                            .id(ElementId::Name(format!("{group_id}-{label}").into()))
                             .h(ui_px(24., cx))
                             .px(px(10.))
                             .flex()
@@ -5086,56 +4342,29 @@ impl HubView {
                             }))
                     }))
                     .into_any_element()
-            };
-        let user_themes = cx.global::<settings::UserThemes>();
-        let (selected_builtin, selected_custom) =
-            match ThemeChoice::from_setting(&current.theme, &user_themes.themes) {
-                ThemeChoice::Builtin(theme) => (Some(theme), None),
-                ThemeChoice::Custom(theme) => (None, Some(theme.name.clone())),
-                ThemeChoice::Missing => (None, None),
-            };
-        let themes_directory = user_themes.directory.clone();
-        let theme_names: Vec<SharedString> = user_themes
-            .themes
-            .iter()
-            .map(|theme| theme.name.clone())
-            .collect();
-        let theme_problems: Vec<String> = user_themes
-            .theme_error
-            .iter()
-            .cloned()
-            .chain(
-                user_themes
-                    .errors
-                    .iter()
-                    .map(|error| t!("settings-theme-not-loaded", error = error)),
-            )
-            .collect();
-        let builtin = selected_builtin.unwrap_or_default();
+            }
+        };
+        let builtin = BuiltinTheme::from_setting(&current.theme);
         let palette_control = segmented(
+            "settings-theme-palette",
             "theme",
-            {
-                // Ayu, the default, comes first; the rest keep their order.
-                let mut presets: Vec<_> = pi_gui_theme::presets().collect();
-                presets.sort_by_key(|(preset, _)| *preset != "ayu");
-                presets
-                    .into_iter()
-                    .map(|(preset, name)| {
-                        let choice = BuiltinTheme { preset, ..builtin };
-                        let selected = selected_builtin == Some(choice);
-                        (json!(choice.setting()), name.to_string(), selected)
-                    })
-                    .collect()
-            },
+            ui_theme::presets()
+                .map(|(preset, name)| {
+                    let choice = BuiltinTheme { preset, ..builtin };
+                    let selected = builtin == choice;
+                    (json!(choice.setting()), name.to_string(), selected)
+                })
+                .collect(),
             cx,
         );
         let mode_control = segmented(
+            "settings-theme-mode",
             "theme",
             ThemeMode::OPTIONS
                 .into_iter()
                 .map(|mode| {
                     let choice = BuiltinTheme { mode, ..builtin };
-                    let selected = selected_builtin == Some(choice);
+                    let selected = builtin == choice;
                     (json!(choice.setting()), mode.label(), selected)
                 })
                 .collect(),
@@ -5143,6 +4372,7 @@ impl HubView {
         );
         // A width typed into the file that is none of these selects nothing.
         let width_control = segmented(
+            "settings-content-width",
             "content_max_width",
             vec![
                 (
@@ -5165,6 +4395,7 @@ impl HubView {
         );
 
         let scrollbar_control = segmented(
+            "settings-scrollbar",
             "scrollbar",
             settings::ScrollbarShow::OPTIONS
                 .into_iter()
@@ -5178,15 +4409,16 @@ impl HubView {
                 .collect(),
             cx,
         );
-        let file_tabs_control = segmented(
-            "file_tabs",
-            FileTabsPlacement::OPTIONS
+        let thinking_display_control = segmented(
+            "settings-thinking-display",
+            "thinking_display",
+            ThinkingDisplayMode::OPTIONS
                 .into_iter()
                 .map(|option| {
                     (
                         json!(option.setting()),
                         option.label(),
-                        current.file_tabs == option,
+                        current.thinking_display == option,
                     )
                 })
                 .collect(),
@@ -5194,6 +4426,7 @@ impl HubView {
         );
 
         let auto_update_control = segmented(
+            "settings-auto-update",
             "auto_update",
             AutoUpdate::OPTIONS
                 .into_iter()
@@ -5208,82 +4441,6 @@ impl HubView {
             cx,
         );
 
-        let custom_chips = (!theme_names.is_empty()).then(|| {
-            h_flex()
-                .flex_wrap()
-                .min_w(px(0.))
-                .max_w(px(320.))
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(colors.border_variant)
-                .bg(colors.element_background)
-                .children(theme_names.into_iter().map(|name| {
-                    let selected = selected_custom.as_ref() == Some(&name);
-                    div()
-                        .id(ElementId::Name(format!("user-theme-{name}").into()))
-                        .h(ui_px(24., cx))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(5.))
-                        .border_1()
-                        .cursor_pointer()
-                        .when(selected, |this| {
-                            this.bg(colors.elevated_surface_background)
-                                .border_color(colors.border)
-                        })
-                        .when(!selected, |this| {
-                            this.border_color(gpui::transparent_black())
-                                .hover(|style| style.bg(colors.ghost_element_hover))
-                        })
-                        .on_click({
-                            let name = name.clone();
-                            cx.listener(move |_, _, _, cx| {
-                                settings::set(cx, "theme", json!(name.to_string()));
-                            })
-                        })
-                        .child(Label::new(name).size(LabelSize::Small).color(if selected {
-                            Color::Default
-                        } else {
-                            Color::Muted
-                        }))
-                }))
-        });
-        let custom_control = h_flex()
-            .when(custom_chips.is_some(), |this| this.flex_wrap())
-            .justify_end()
-            .gap(px(6.))
-            .children(custom_chips)
-            .child(
-                Button::new("new-theme", t!("settings-new-theme"))
-                    .icon(IconName::Plus)
-                    .on_click(
-                        cx.listener(|this, _, _, cx| match settings::create_theme_file() {
-                            Ok((path, name)) => {
-                                settings::set(cx, "theme", json!(name));
-                                open_in_editor(&path);
-                            }
-                            Err(error) => {
-                                this.notice = Some((
-                                    t!("settings-could-not-create-a-theme", error = error),
-                                    Color::Warning,
-                                ));
-                                cx.notify();
-                            }
-                        }),
-                    ),
-            )
-            .child(
-                IconButton::new("open-themes-folder", IconName::FolderOpen)
-                    .tooltip(Tooltip::text(t!("settings-open-the-themes-folder")))
-                    .on_click(move |_, _, _| {
-                        std::fs::create_dir_all(&themes_directory).ok();
-                        platform::reveal_in_file_manager(&themes_directory);
-                    }),
-            )
-            .into_any_element();
         // The language of the interface: what the system has, or one of the
         // catalogs.
         let languages = cx.global::<crate::i18n::UserLanguages>();
@@ -5305,7 +4462,7 @@ impl HubView {
         let language_problems = languages.problems.clone();
         let languages_directory = languages.directory.clone().unwrap_or_default();
         let languages_label = sessions::display_path(&languages_directory);
-        let language_control = segmented("language", language_options, cx);
+        let language_control = segmented("settings-language", "language", language_options, cx);
         let own_languages_control = h_flex()
             .gap(px(6.))
             .child(
@@ -5338,44 +4495,11 @@ impl HubView {
             )
             .into_any_element();
         let language_banner = (!language_problems.is_empty()).then(|| {
-            v_flex()
-                .mt(px(8.))
-                .gap(px(4.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(colors.warning_background)
-                .children(language_problems.into_iter().map(|problem| {
-                    h_flex()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Warning)
-                                .size(IconSize::XSmall)
-                                .color(Color::Warning),
-                        )
-                        .child(Label::new(problem).size(LabelSize::Small))
-                }))
-        });
-
-        let themes_label = sessions::display_path(&settings::themes_directory());
-        let theme_banner = (!theme_problems.is_empty()).then(|| {
-            v_flex()
-                .mt(px(8.))
-                .gap(px(4.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(colors.warning_background)
-                .children(theme_problems.into_iter().map(|problem| {
-                    h_flex()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Warning)
-                                .size(IconSize::XSmall)
-                                .color(Color::Warning),
-                        )
-                        .child(Label::new(problem).size(LabelSize::Small))
-                }))
+            div().mt(px(8.)).child(
+                gpuicn::alert::Alert::new("settings-language-alert")
+                    .variant(gpuicn::alert::AlertVariant::Warning)
+                    .description(language_problems.join("\n")),
+            )
         });
 
         // A value between a smaller and a larger button. Each button saves
@@ -5463,7 +4587,7 @@ impl HubView {
                     control,
                 ));
             }
-            plugin_rows.push(section(name, rows));
+            plugin_rows.push(section(name, rows, cx));
         }
 
         let path_label = sessions::display_path(&path);
@@ -5488,6 +4612,13 @@ impl HubView {
                     ),
             )
             .child(
+                Button::new("settings-back", t!("titlebar-back-to-session"))
+                    .icon(IconName::ArrowLeft)
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Subtle)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
+            )
+            .child(
                 Button::new("open-settings-file", t!("settings-open-settings-json"))
                     .icon(IconName::File)
                     .style(ButtonStyle::Filled)
@@ -5498,35 +4629,24 @@ impl HubView {
             );
 
         let error_banner = error.map(|error| {
-            h_flex()
-                .mt(px(16.))
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .bg(colors.error_background)
-                .child(
-                    Icon::new(IconName::Warning)
-                        .size(IconSize::XSmall)
-                        .color(Color::Error),
-                )
-                .child(
-                    Label::new(t!("settings-file-unreadable", error = error))
-                        .size(LabelSize::Small),
-                )
+            div().mt(px(16.)).child(
+                gpuicn::alert::Alert::new("settings-error-alert")
+                    .variant(gpuicn::alert::AlertVariant::Destructive)
+                    .description(t!("settings-file-unreadable", error = error)),
+            )
         });
 
         let mut sections: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_setups(cx));
-        sections.push(section(t!("setups-title").into(), rows));
+        sections.push(section(t!("setups-title").into(), rows, cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_remote_setups(cx));
-        sections.push(section(t!("remote-title").into(), rows));
+        sections.push(section(t!("remote-title").into(), rows, cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_providers_setup(cx));
         rows.extend(self.render_providers(cx));
-        sections.push(section(t!("settings-model-providers").into(), rows));
+        sections.push(section(t!("settings-model-providers").into(), rows, cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(row(
             t!("settings-language").into(),
@@ -5539,7 +4659,7 @@ impl HubView {
             own_languages_control,
         ));
         rows.extend(language_banner.map(IntoElement::into_any_element));
-        sections.push(section(t!("settings-language").into(), rows));
+        sections.push(section(t!("settings-language").into(), rows, cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(row(
             t!("settings-theme-palette").into(),
@@ -5551,12 +4671,6 @@ impl HubView {
             t!("settings-theme-mode-about").into(),
             mode_control,
         ));
-        rows.push(row(
-            t!("settings-your-themes").into(),
-            t!("settings-your-themes-about", folder = themes_label).into(),
-            custom_control,
-        ));
-        rows.extend(theme_banner.map(IntoElement::into_any_element));
         rows.push(row(
             t!("settings-chat-width").into(),
             match current.content_max_width {
@@ -5572,11 +4686,11 @@ impl HubView {
             scrollbar_control,
         ));
         rows.push(row(
-            t!("settings-file-tabs").into(),
-            t!("settings-file-tabs-about").into(),
-            file_tabs_control,
+            t!("settings-thinking-display").into(),
+            t!("settings-thinking-display-about").into(),
+            thinking_display_control,
         ));
-        sections.push(section(t!("settings-appearance").into(), rows));
+        sections.push(section(t!("settings-appearance").into(), rows, cx));
         let rows = vec![
             row(
                 t!("settings-interface-font").into(),
@@ -5604,13 +4718,13 @@ impl HubView {
                 size_stepper("buffer_font_size", current.buffer_font_size, cx),
             ),
         ];
-        sections.push(section(t!("settings-fonts").into(), rows));
+        sections.push(section(t!("settings-fonts").into(), rows, cx));
         let rows = vec![row(
             t!("settings-auto-update").into(),
             t!("settings-auto-update-about").into(),
             auto_update_control,
         )];
-        sections.push(section(t!("settings-updates").into(), rows));
+        sections.push(section(t!("settings-updates").into(), rows, cx));
 
         // The column itself scrolls: it has the page height, so its rows are
         // laid out at full size and the scroll range covers all of them. A
@@ -5624,13 +4738,13 @@ impl HubView {
             .flex()
             .justify_center()
             // Scrolling over the empty sides moves the column too.
-            .on_scroll_wheel(move |event, window, _| {
+            .on_scroll(move |event, window, _| {
                 if scroll.bounds().contains(&event.position) {
                     return;
                 }
                 let delta = event.delta.pixel_delta(window.line_height()).y;
                 let mut offset = scroll.offset();
-                offset.y = (offset.y + delta).clamp(-scroll.max_offset().height, px(0.));
+                offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
                 scroll.set_offset(offset);
                 window.refresh();
             })
@@ -5666,81 +4780,48 @@ impl HubView {
         match &setting.kind {
             SettingKind::Boolean => {
                 let on = value.as_bool().unwrap_or(false);
-                // The switch sits beside scaled labels and scales as one
-                // piece, width included. Its knob fills the track inside the
-                // 1 px border and 2 px padding, which stay as they are.
-                let knob = ui_px(20., cx) - px(2. * (1. + 2.));
-                div()
-                    .id(ElementId::Name(format!("plugin-setting:{key}").into()))
-                    .w(ui_px(34., cx))
-                    .h(ui_px(20., cx))
-                    .p(px(2.))
-                    .flex()
-                    .items_center()
-                    .when(on, |this| this.justify_end())
-                    .rounded_full()
-                    .border_1()
-                    .cursor_pointer()
-                    .map(|this| {
-                        if on {
-                            this.bg(colors.text_accent).border_color(colors.text_accent)
-                        } else {
-                            this.bg(colors.element_background)
-                                .border_color(colors.border)
-                        }
+                gpuicn::switch::Switch::new(ElementId::Name(format!("plugin-setting:{key}").into()))
+                    .checked(on)
+                    .aria_label(setting.title.clone())
+                    .on_change(move |checked, _, cx| {
+                        settings::set(cx, &key, json!(*checked));
                     })
-                    .child(div().size(knob).rounded_full().bg(if on {
-                        colors.editor_background
-                    } else {
-                        colors.icon_muted
-                    }))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        settings::set(cx, &key, json!(!on));
-                    }))
                     .into_any_element()
             }
-            SettingKind::Select(options) => h_flex()
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(colors.border_variant)
-                .bg(colors.element_background)
-                .children(options.iter().enumerate().map(|(index, (option, label))| {
-                    let selected = *option == value;
-                    let key = key.clone();
-                    let option = option.clone();
-                    div()
-                        .id(ElementId::Name(
-                            format!("plugin-setting:{key}:{index}").into(),
-                        ))
-                        .h(ui_px(24., cx))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(5.))
-                        .border_1()
-                        .cursor_pointer()
-                        .when(selected, |this| {
-                            this.bg(colors.elevated_surface_background)
-                                .border_color(colors.border)
-                        })
-                        .when(!selected, |this| {
-                            this.border_color(gpui::transparent_black())
-                                .hover(|style| style.bg(colors.ghost_element_hover))
-                        })
-                        .on_click(cx.listener(move |_, _, _, cx| {
+            SettingKind::Select(options) => {
+                use gpuicn::toggle_group::{ToggleGroup, ToggleGroupItem};
+                let selected_idx = options
+                    .iter()
+                    .position(|(option, _)| *option == value)
+                    .map(|idx| idx.to_string());
+                let values: Vec<Value> = options.iter().map(|(v, _)| v.clone()).collect();
+                let mut group =
+                    ToggleGroup::new(ElementId::Name(format!("plugin-setting:{key}").into()))
+                        .segmented(true);
+                if let Some(sel) = selected_idx {
+                    group = group.value([sel]);
+                }
+                for (index, (_, label)) in options.iter().enumerate() {
+                    group = group.item(
+                        ToggleGroupItem::new(
+                            ElementId::Name(format!("plugin-setting:{key}:{index}").into()),
+                            index.to_string(),
+                        )
+                        .aria_label(label.clone())
+                        .child(label.clone()),
+                    );
+                }
+                group
+                    .on_change(move |picked, _, cx| {
+                        if let Some(first) = picked.first()
+                            && let Ok(idx) = first.parse::<usize>()
+                            && let Some(option) = values.get(idx)
+                        {
                             settings::set(cx, &key, option.clone());
-                        }))
-                        .child(Label::new(label.clone()).size(LabelSize::Small).color(
-                            if selected {
-                                Color::Default
-                            } else {
-                                Color::Muted
-                            },
-                        ))
-                }))
-                .into_any_element(),
+                        }
+                    })
+                    .into_any_element()
+            }
             SettingKind::Text { .. } | SettingKind::Number { .. } => {
                 let Some(input) = page.plugin_fields.get(&key) else {
                     return div().into_any_element();
@@ -6237,9 +5318,9 @@ impl HubView {
                             deferred(
                                 anchored()
                                     .anchor(if below {
-                                        gpui::Corner::TopLeft
+                                        gpui::Anchor::TopLeft
                                     } else {
-                                        gpui::Corner::BottomLeft
+                                        gpui::Anchor::BottomLeft
                                     })
                                     .snap_to_window_with_margin(px(8.))
                                     .child(div().py(px(6.)).child(content)),
@@ -6458,32 +5539,44 @@ impl HubView {
                         ),
                     )
                     .into_any_element();
-                let status = match chat.status() {
-                    ChatStatus::Busy => h_flex()
+                let pending_approvals = chat.pending_permission_count();
+                let status = if pending_approvals > 0 {
+                    h_flex()
                         .gap(px(6.))
-                        .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
-                        .child(LoadingLabel::new(t!("titlebar-working")).size(LabelSize::Small)),
-                    ChatStatus::Ready => h_flex()
-                        .gap(px(6.))
-                        .child(Indicator::dot(Color::Success))
+                        .child(Indicator::dot(Color::Warning))
                         .child(
-                            Label::new(t!("titlebar-ready"))
+                            Label::new(t!("titlebar-approval-waiting", count = pending_approvals))
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    ChatStatus::Stopped => h_flex()
-                        .gap(px(6.))
-                        .child(Indicator::dot(Color::Error))
-                        .child(
-                            Label::new(t!("titlebar-stopped"))
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
+                                .color(Color::Warning),
+                        )
+                } else {
+                    match chat.status() {
+                        ChatStatus::Busy => h_flex()
+                            .gap(px(6.))
+                            .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
+                            .child(LoadingLabel::new(t!("titlebar-working")).size(LabelSize::Small)),
+                        ChatStatus::Ready => h_flex()
+                            .gap(px(6.))
+                            .child(Indicator::dot(Color::Success))
+                            .child(
+                                Label::new(t!("titlebar-ready"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        ChatStatus::Stopped => h_flex()
+                            .gap(px(6.))
+                            .child(Indicator::dot(Color::Error))
+                            .child(
+                                Label::new(t!("titlebar-stopped"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    }
                 };
                 (breadcrumb, Some(status))
             }
             None => (
-                Label::new("Pi GPUI")
+                Label::new("Pi Code")
                     .size(LabelSize::Small)
                     .color(Color::Placeholder)
                     .into_any_element(),
@@ -6493,10 +5586,8 @@ impl HubView {
         let page_title = match self.shown_tab() {
             ShownTab::Settings => Some(t!("titlebar-settings")),
             ShownTab::Search => Some(t!("titlebar-search")),
-            ShownTab::File(path) => Some(sessions::display_path(&path)),
             _ => None,
         };
-        let file_shown = matches!(self.shown_tab(), ShownTab::File(_));
         let (breadcrumb, status) = if let Some(title) = page_title {
             (
                 Label::new(title)
@@ -6620,49 +5711,103 @@ impl HubView {
                     ))
                     // The Windows caption buttons reach the window's corner.
                     .pr(px(if cfg!(target_os = "windows") { 0. } else { 10. }))
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .children(self.render_dock_toggle(DockSide::Left, cx))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(2.))
+                            .child(
+                                IconButton::new("history-back", IconName::ArrowLeft)
+                                    .size(ButtonSize::Compact)
+                                    .icon_size(IconSize::XSmall)
+                                    .disabled(!self.session_history.can_go_back())
+                                    .tooltip(Tooltip::with_keys(t!("titlebar-history-back"), "⌘["))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.history_back(&HistoryBack, window, cx)
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("history-forward", IconName::ArrowRight)
+                                    .size(ButtonSize::Compact)
+                                    .icon_size(IconSize::XSmall)
+                                    .disabled(!self.session_history.can_go_forward())
+                                    .tooltip(Tooltip::with_keys(
+                                        t!("titlebar-history-forward"),
+                                        "⌘]",
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.history_forward(&HistoryForward, window, cx)
+                                    })),
+                            ),
+                    )
                     .child(div().flex_1().min_w(px(0.)).flex().child(breadcrumb))
+                    .children(self.render_attention_pill(cx))
                     .children(plugin_statuses)
                     .children(status)
                     .children(self.render_update_chip(cx))
-                    .when_some(
-                        (!file_shown).then(|| self.active_chat.clone()).flatten(),
-                        |this, chat| {
-                            this.child(
-                                IconButton::new("session-tree", IconName::ListTree)
-                                    .tooltip(Tooltip::with_keys(t!("titlebar-session-tree"), "⌘⇧T"))
-                                    .on_click(move |_, window, cx| {
-                                        chat.update(cx, |chat, cx| chat.toggle_tree(window, cx))
-                                    }),
-                            )
-                        },
-                    )
-                    .when(!file_shown, |this| {
-                        this.child({
-                            let expanded = cx.global::<DetailsExpanded>().expanded;
-                            IconButton::new(
-                                "toggle-details",
-                                if expanded {
-                                    IconName::Eye
-                                } else {
-                                    IconName::EyeOff
-                                },
-                            )
-                            .tooltip(Tooltip::with_keys(
-                                if expanded {
-                                    t!("titlebar-collapse-step-details")
-                                } else {
-                                    t!("titlebar-expand-step-details")
-                                },
-                                "⌘⇧E",
-                            ))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_details(&ToggleDetails, window, cx)
-                                },
-                            ))
-                        })
+                    .when_some(self.active_chat.clone(), |this, chat| {
+                        this.child(
+                            IconButton::new("session-tree", IconName::ListTree)
+                                .tooltip(Tooltip::with_keys(t!("titlebar-session-tree"), "⌘⇧T"))
+                                .on_click(move |_, window, cx| {
+                                    chat.update(cx, |chat, cx| chat.toggle_tree(window, cx))
+                                }),
+                        )
+                    })
+                    .child({
+                        let expanded = cx.global::<DetailsExpanded>().expanded;
+                        IconButton::new(
+                            "toggle-details",
+                            if expanded {
+                                IconName::Eye
+                            } else {
+                                IconName::EyeOff
+                            },
+                        )
+                        .tooltip(Tooltip::with_keys(
+                            if expanded {
+                                t!("titlebar-collapse-step-details")
+                            } else {
+                                t!("titlebar-expand-step-details")
+                            },
+                            "⌘⇧E",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_details(&ToggleDetails, window, cx)
+                        }))
+                    })
+                    .when(self.active_chat.is_some(), |this| {
+                        let sidecar_active = self.docks.right.open
+                            && matches!(
+                                self.current_inspector_pool().workspace.active(),
+                                Some(InspectorTab::Sidecar(_))
+                            );
+                        let sidecar_busy = self.any_active_sidecar_busy(cx);
+                        let sidecar_attn = self.any_active_sidecar_attention(cx);
+                        this.child(
+                            div()
+                                .relative()
+                                .child(
+                                    IconButton::new("titlebar-sidecar", IconName::Sparkle)
+                                        .toggle_state(sidecar_active)
+                                        .tooltip(Tooltip::with_keys(t!("panel-sidecar"), "⌥⌘L"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_sidecar(&ToggleSidecar, window, cx)
+                                        })),
+                                )
+                                .when(sidecar_attn || sidecar_busy, |this| {
+                                    this.child(
+                                        div().absolute().top(px(2.)).right(px(2.)).child(
+                                            Indicator::dot(if sidecar_attn {
+                                                Color::Warning
+                                            } else {
+                                                Color::Accent
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
                     })
                     .children(self.render_dock_toggle(DockSide::Right, cx))
                     .when(!cfg!(target_os = "macos"), |this| {
@@ -6683,12 +5828,374 @@ impl HubView {
             )
     }
 
-    /// Title bar button for a dock, hidden while the dock holds no panels.
-    fn render_dock_toggle(&self, side: DockSide, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dock = self.docks.dock(side);
-        if dock.panels.is_empty() {
+    /// Background sessions needing attention, approvals/dialogs first, then unread done.
+    fn attention_chats(&self, cx: &App) -> (Vec<Entity<ChatView>>, bool) {
+        let mut waiting = Vec::new();
+        let mut unread = Vec::new();
+        for workspace in &self.workspaces {
+            for open in &workspace.chats {
+                if self.active_chat.as_ref() == Some(&open.view) {
+                    continue;
+                }
+                if open.view.read(cx).asks() {
+                    waiting.push(open.view.clone());
+                } else if self.unread_done.contains(&open.view.entity_id()) {
+                    unread.push(open.view.clone());
+                }
+            }
+        }
+        let has_waiting = !waiting.is_empty();
+        waiting.extend(unread);
+        (waiting, has_waiting)
+    }
+
+    fn jump_to_attention(&mut self, _: &JumpToAttention, _: &mut Window, cx: &mut Context<Self>) {
+        let (chats, _) = self.attention_chats(cx);
+        if let Some(target) = chats.into_iter().next() {
+            self.activate(target, cx);
+        }
+    }
+
+    fn render_attention_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (chats, has_waiting) = self.attention_chats(cx);
+        let count = chats.len();
+        if count == 0 {
             return None;
         }
+        let colors = cx.theme().colors.clone();
+        let tint = if has_waiting {
+            colors.warning
+        } else {
+            colors.info
+        };
+        let bg = if has_waiting {
+            colors.warning_background
+        } else {
+            colors.info_background
+        };
+        let dot_color = if has_waiting {
+            Color::Warning
+        } else {
+            Color::Accent
+        };
+        Some(
+            h_flex()
+                .id("attention-pill")
+                .flex_none()
+                .h(ui_px(22., cx))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded(px(999.))
+                .border_1()
+                .border_color(tint.opacity(0.4))
+                .bg(bg)
+                .hover(|style| style.bg(bg.blend(tint.opacity(0.14))))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.jump_to_attention(&JumpToAttention, window, cx)
+                }))
+                .tooltip(Tooltip::with_keys(t!("titlebar-need-you-tooltip"), "⌥⌘J"))
+                .child(Indicator::dot(dot_color))
+                .child(
+                    div()
+                        .text_size(ui_px(11.5, cx))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tint)
+                        .child(t!("titlebar-need-you", count = count)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn open_worktree_popover(
+        &mut self,
+        repo: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .worktree_popover
+            .as_ref()
+            .is_some_and(|pop| pop.repo == repo)
+        {
+            self.worktree_popover = None;
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| TextInput::single_line(t!("worktree-branch-placeholder"), cx));
+        let focus = input.read(cx).focus_handle(cx);
+        let load_repo = repo.clone();
+        let load = cx.background_spawn(async move { worktree::list(&load_repo) });
+        let task = cx.spawn(async move |this, cx| {
+            let result = load.await;
+            this.update(cx, |this, cx| {
+                if let Some(pop) = &mut this.worktree_popover {
+                    match result {
+                        Ok(entries) => pop.entries = Some(entries),
+                        Err(error) => pop.error = Some(error),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.worktree_popover = Some(WorktreePopover {
+            repo,
+            input,
+            entries: None,
+            busy: false,
+            error: None,
+            _task: task,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn submit_create_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(pop) = &mut self.worktree_popover else {
+            return;
+        };
+        if pop.busy {
+            return;
+        }
+        let branch = pop.input.read(cx).text().trim().to_string();
+        if branch.is_empty() {
+            return;
+        }
+        let repo = pop.repo.clone();
+        pop.busy = true;
+        pop.error = None;
+        let branch_for_task = branch.clone();
+        let create = cx.background_spawn(async move { worktree::create(&repo, &branch_for_task) });
+        pop._task = cx.spawn(async move |this, cx| {
+            let result = create.await;
+            this.update(cx, |this, cx| match result {
+                Ok(path) => {
+                    this.worktree_popover = None;
+                    this.add_workspace(path.clone(), cx);
+                    this.start_chat(&path, None, cx);
+                    this.notice = Some((t!("worktree-created", branch = branch), Color::Success));
+                    cx.notify();
+                }
+                Err(error) => {
+                    if let Some(pop) = &mut this.worktree_popover {
+                        pop.busy = false;
+                        pop.error = Some(error);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    fn remove_worktree_entry(&mut self, worktree_path: PathBuf, cx: &mut Context<Self>) {
+        let Some(pop) = &mut self.worktree_popover else {
+            return;
+        };
+        if pop.busy {
+            return;
+        }
+        let repo = pop.repo.clone();
+        pop.busy = true;
+        pop.error = None;
+        let target = worktree_path.clone();
+        let remove = cx.background_spawn(async move {
+            worktree::remove(&repo, &target)?;
+            worktree::list(&repo)
+        });
+        pop._task = cx.spawn(async move |this, cx| {
+            let result = remove.await;
+            this.update(cx, |this, cx| match result {
+                Ok(entries) => {
+                    this.remove_workspace(&worktree_path, cx);
+                    if let Some(pop) = &mut this.worktree_popover {
+                        pop.busy = false;
+                        pop.entries = Some(entries);
+                    }
+                    this.notice = Some((t!("worktree-removed"), Color::Muted));
+                    cx.notify();
+                }
+                Err(error) => {
+                    if let Some(pop) = &mut this.worktree_popover {
+                        pop.busy = false;
+                        pop.error = Some(error);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    fn render_worktree_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pop = self.worktree_popover.as_ref()?;
+        let colors = cx.theme().colors.clone();
+        let repo_name = pop
+            .repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| sessions::display_path(&pop.repo));
+
+        let entries_view: AnyElement = match &pop.entries {
+            None if pop.error.is_none() => h_flex()
+                .gap(px(6.))
+                .py(px(4.))
+                .child(Spinner::new().size(IconSize::XSmall).color(Color::Muted))
+                .child(
+                    Label::new(t!("worktree-title"))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            Some(entries) if entries.len() <= 1 => Label::new(t!("worktree-none"))
+                .size(LabelSize::XSmall)
+                .color(Color::Placeholder)
+                .into_any_element(),
+            Some(entries) => v_flex()
+                .gap(px(3.))
+                .children(entries.iter().enumerate().map(|(idx, entry)| {
+                    let open_path = entry.path.clone();
+                    let rm_path = entry.path.clone();
+                    let label = entry
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| entry.head.clone());
+                    let is_main = entry.is_main;
+                    h_flex()
+                        .id(("wt-row", idx))
+                        .gap(px(4.))
+                        .h(ui_px(22., cx))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .hover(|style| style.bg(colors.ghost_element_hover))
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Label::new(label)
+                                    .size(LabelSize::XSmall)
+                                    .color(if is_main {
+                                        Color::Muted
+                                    } else {
+                                        Color::Default
+                                    })
+                                    .truncate(),
+                            ),
+                        )
+                        .when(is_main, |this| {
+                            this.child(
+                                Label::new(t!("worktree-main-badge"))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Placeholder),
+                            )
+                        })
+                        .when(!is_main, |this| {
+                            this.child(
+                                Button::new(("wt-open", idx), t!("worktree-open-button"))
+                                    .size(ButtonSize::Compact)
+                                    .style(ButtonStyle::Subtle)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.worktree_popover = None;
+                                        this.add_workspace(open_path.clone(), cx);
+                                        this.start_chat(&open_path, None, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(("wt-rm", idx), t!("worktree-remove-button"))
+                                    .size(ButtonSize::Compact)
+                                    .style(ButtonStyle::Subtle)
+                                    .disabled(pop.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_worktree_entry(rm_path.clone(), cx)
+                                    })),
+                            )
+                        })
+                }))
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+
+        Some(
+            gpuicn::theme::primitives::surface::card(
+                v_flex()
+                    .id("worktree-card")
+                    .mx(px(6.))
+                    .mt(px(6.))
+                    .mb(px(4.))
+                    .p(px(8.))
+                    .gap(px(6.)),
+                cx.ui_theme(),
+            )
+                .on_action(cx.listener(|this, _: &crate::chat::Submit, _, cx| {
+                    this.submit_create_worktree(cx)
+                }))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(IconName::Fork)
+                                .size(IconSize::XSmall)
+                                .color(Color::Accent),
+                        )
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Label::new(format!("{} · {repo_name}", t!("worktree-title")))
+                                    .size(LabelSize::XSmall)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(
+                            IconButton::new("wt-close", IconName::Close)
+                                .size(ButtonSize::Compact)
+                                .icon_size(IconSize::XSmall)
+                                .tooltip(Tooltip::text(t!("worktree-cancel-button")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.worktree_popover = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.panel_background)
+                                .child(pop.input.clone()),
+                        )
+                        .child(
+                            Button::new("wt-create", t!("worktree-create-button"))
+                                .size(ButtonSize::Default)
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
+                                .loading(pop.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.submit_create_worktree(cx)
+                                })),
+                        ),
+                )
+                .when_some(pop.error.clone(), |this, error| {
+                    this.child(
+                        Label::new(error)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Error),
+                    )
+                })
+                .child(entries_view)
+                .into_any_element(),
+        )
+    }
+
+    /// Title bar toggle for the left sidebar or right Inspector workbench.
+    fn render_dock_toggle(&self, side: DockSide, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dock = self.docks.dock(side);
         let (id, icon, title, keys) = match side {
             DockSide::Left => (
                 "toggle-left-dock",
@@ -6699,8 +6206,8 @@ impl HubView {
             DockSide::Right => (
                 "toggle-right-dock",
                 IconName::PanelRight,
-                t!("titlebar-right-panel"),
-                "⌘R",
+                t!("inspector-title"),
+                "⌥⌘I",
             ),
         };
         Some(
@@ -6743,52 +6250,70 @@ impl HubView {
     }
 
     fn render_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpuicn::empty::{
+            Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+            EmptyTitle,
+        };
+        use gpuicn::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant};
+
         let no_workspaces = self.workspaces.is_empty();
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .child(
-                Icon::new(if no_workspaces {
-                    IconName::Folder
-                } else {
-                    IconName::Message
-                })
-                .size(IconSize::Large)
-                .color(Color::Placeholder),
-            )
-            .child(
-                Label::new(if no_workspaces {
-                    t!("hub-empty-no-projects")
-                } else {
-                    t!("hub-empty-no-session")
-                })
-                .color(Color::Muted),
-            )
-            .child(if no_workspaces {
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("placeholder-add-workspace", t!("hub-add-project"))
-                            .icon(IconName::Plus)
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Medium)
-                            .on_click(cx.listener(|this, _, window, cx| {
+        let hub = cx.entity().downgrade();
+        let action: AnyElement = if no_workspaces {
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    UiButton::new("placeholder-add-workspace")
+                        .variant(ButtonVariant::Default)
+                        .size(UiButtonSize::Sm)
+                        .label(t!("hub-add-project"))
+                        .on_click(move |_, window, cx| {
+                            let _ = hub.update(cx, |this, cx| {
                                 this.prompt_add_workspace(&AddWorkspace, window, cx)
-                            })),
+                            });
+                        }),
+                )
+                .child(KeyHint::new("⌘O"))
+                .into_any_element()
+        } else {
+            h_flex()
+                .gap(px(6.))
+                .child(
+                    Label::new(t!("hub-new-session"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(KeyHint::new("⌘N"))
+                .into_any_element()
+        };
+
+        Empty::new()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(
+                                Icon::new(if no_workspaces {
+                                    IconName::Folder
+                                } else {
+                                    IconName::Message
+                                })
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                            ),
                     )
-                    .child(KeyHint::new("⌘O"))
-            } else {
-                h_flex()
-                    .gap(px(6.))
-                    .child(
-                        Label::new(t!("hub-new-session"))
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .child(KeyHint::new("⌘N"))
-            })
+                    .title(EmptyTitle::new().child(if no_workspaces {
+                        t!("hub-empty-no-projects")
+                    } else {
+                        t!("hub-empty-no-session")
+                    }))
+                    .description(EmptyDescription::new().child(if no_workspaces {
+                        t!("hub-add-project")
+                    } else {
+                        t!("hub-new-session")
+                    })),
+            )
+            .content(EmptyContent::new().child(action))
     }
 }
 
@@ -6802,22 +6327,23 @@ impl Render for HubView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let corners = crate::window_frame::content_corners(window);
         let viewport_width = f32::from(window.viewport_size().width);
+        if viewport_width.is_finite() && viewport_width > 0. {
+            self.last_viewport_width = viewport_width;
+        }
         if let Some(provider) = self.pending_login.take() {
             self.show_providers(provider, window, cx);
         }
-        if std::mem::take(&mut self.focus_active_file) {
-            self.focus_file(window, cx);
+        if let Some(repo) = self.pending_worktree_popover.take() {
+            self.open_worktree_popover(repo, window, cx);
         }
         if std::mem::take(&mut self.focus_active_chat) {
             match self.shown_tab() {
-                ShownTab::File(_) => self.focus_file(window, cx),
                 ShownTab::Chat(_) => match &self.active_chat {
-                    Some(chat) => window.focus(&chat.read(cx).composer_focus_handle(cx)),
-                    // Keep hub shortcuts (⌘N, ⌘1…) working without a chat.
-                    None => window.focus(&self.focus_handle),
+                    Some(chat) => window.focus(&chat.read(cx).composer_focus_handle(cx), cx),
+                    None => window.focus(&self.focus_handle, cx),
                 },
                 ShownTab::Settings | ShownTab::Search | ShownTab::None => {
-                    window.focus(&self.focus_handle)
+                    window.focus(&self.focus_handle, cx)
                 }
             }
         }
@@ -6826,51 +6352,47 @@ impl Render for HubView {
         let active_id = self.active_chat.as_ref().map(|chat| chat.entity_id());
         if self.panels_follow != active_id {
             self.panels_follow = active_id;
-            cx.defer_in(window, |this, _, cx| this.refresh_visible_panels(cx));
+            cx.defer_in(window, |this, _, cx| this.refresh_visible_inspector(cx));
         }
         let colors = cx.theme().colors.clone();
         self.animation.set_active(self.sidebar_is_animating(cx), cx);
 
         let notice = self.notice.clone().map(|(message, color)| {
-            let (icon, background, border) = match color {
-                Color::Error => (IconName::Warning, colors.error_background, colors.error),
-                Color::Warning => (IconName::Warning, colors.warning_background, colors.warning),
-                _ => (IconName::Info, colors.info_background, colors.info),
+            use gpuicn::alert::{Alert, AlertVariant};
+            let variant = match color {
+                Color::Error => AlertVariant::Destructive,
+                Color::Warning => AlertVariant::Warning,
+                Color::Success => AlertVariant::Success,
+                _ => AlertVariant::Info,
             };
-            h_flex()
+            div()
                 .flex_none()
-                .gap(px(8.))
                 .px(px(12.))
-                .py(px(6.))
-                .bg(background)
-                .border_b_1()
-                .border_color(border.opacity(0.3))
-                .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+                .pt(px(8.))
                 .child(
-                    div()
-                        .flex_1()
-                        // Wraps a long message, which would push the button
-                        // out of the window.
-                        .min_w(px(0.))
-                        .child(Label::new(message).size(LabelSize::Small)),
-                )
-                .child(
-                    IconButton::new("dismiss-notice", IconName::Close)
-                        .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::text(t!("titlebar-dismiss")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        })),
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Alert::new("hub-notice-alert")
+                                    .variant(variant)
+                                    .description(message),
+                            ),
+                        )
+                        .child(
+                            IconButton::new("dismiss-notice", IconName::Close)
+                                .icon_size(IconSize::XSmall)
+                                .tooltip(Tooltip::text(t!("titlebar-dismiss")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notice = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
         });
 
-        // Only the file tab on screen watches its file for changes.
-        let visible_file = self.visible_file();
-        for tab in &self.file_tabs {
-            let shown = visible_file.as_deref() == Some(tab.path.as_path());
-            tab.view.update(cx, |view, cx| view.set_shown(shown, cx));
-        }
+        self.sync_visible_file_watchers(cx);
 
         // Cached: sidebar ticks and hub updates reuse the chat's last frame
         // unless the chat itself was notified.
@@ -6881,17 +6403,6 @@ impl Render for HubView {
             },
             ShownTab::Search => match self.render_search_page(cx) {
                 Some(search_page) => search_page,
-                None => self.render_placeholder(cx).into_any_element(),
-            },
-            ShownTab::File(path) => match self.file_tabs.iter().find(|tab| tab.path == path) {
-                Some(tab) => div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        AnyView::from(tab.view.clone())
-                            .cached(StyleRefinement::default().size_full()),
-                    )
-                    .into_any_element(),
                 None => self.render_placeholder(cx).into_any_element(),
             },
             ShownTab::Chat(chat) => div()
@@ -6914,13 +6425,16 @@ impl Render for HubView {
                 .on_action(cx.listener(Self::close_active_chat))
                 .on_action(cx.listener(Self::run_plugin_command))
                 .on_action(cx.listener(Self::toggle_details))
-                .on_action(cx.listener(Self::select_tab))
+                .on_action(cx.listener(Self::history_back))
+                .on_action(cx.listener(Self::history_forward))
                 .on_action(cx.listener(Self::open_settings))
                 .on_action(cx.listener(Self::open_session_search))
                 .on_action(cx.listener(Self::toggle_left_dock))
                 .on_action(cx.listener(Self::toggle_right_dock))
                 .on_action(cx.listener(Self::toggle_files))
                 .on_action(cx.listener(Self::toggle_changes))
+                .on_action(cx.listener(Self::toggle_terminal))
+                .on_action(cx.listener(Self::toggle_sidecar))
                 .on_action(cx.listener(Self::reload_sessions))
                 .on_action(cx.listener(Self::reload_all_sessions))
                 .on_action(cx.listener(|this, _: &IncreaseTextSize, _, cx| {
@@ -6932,51 +6446,7 @@ impl Render for HubView {
                 .on_action(
                     cx.listener(|this, _: &ResetTextSize, _, cx| this.change_text_size(None, cx)),
                 )
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                    let Some(resizing) = this.resizing else {
-                        return;
-                    };
-                    if event.pressed_button != Some(MouseButton::Left) {
-                        this.resizing = None;
-                        this.save(cx);
-                        return;
-                    }
-                    let x = f32::from(event.position.x);
-                    let viewport_width = f32::from(window.viewport_size().width);
-                    match resizing {
-                        Resize::Dock(side) => {
-                            let width = match side {
-                                DockSide::Left => x,
-                                DockSide::Right => viewport_width - x,
-                            };
-                            this.docks.dock_mut(side).width =
-                                width.clamp(side.min_width(), side.max_width());
-                        }
-                        Resize::FilePane => {
-                            let left_width = this.shown_dock_width(DockSide::Left);
-                            let right_width = this.shown_dock_width(DockSide::Right);
-                            let dragged = viewport_width - x - right_width;
-                            this.file_pane_width = Some(effective_file_pane_width(
-                                Some(dragged),
-                                viewport_width,
-                                left_width,
-                                right_width,
-                                MAIN_MIN_WIDTH,
-                                FILE_PANE_MIN_WIDTH,
-                                FILE_PANE_MAX_WIDTH,
-                            ));
-                        }
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        if this.resizing.take().is_some() {
-                            this.save(cx);
-                        }
-                    }),
-                )
+                .on_action(cx.listener(Self::jump_to_attention))
                 .on_action(|_: &Minimize, window, _| window.minimize_window())
                 .on_action(|_: &Zoom, window, _| window.zoom_window())
                 .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -6989,7 +6459,7 @@ impl Render for HubView {
                         modifiers.platform
                     };
                     let held =
-                        modifiers.secondary() && !modifiers.shift && !modifiers.alt && !other;
+                        modifiers.secondary(cx) && !modifiers.shift && !modifiers.alt && !other;
                     if held != this.command_held {
                         this.command_held = held;
                         cx.notify();
@@ -7006,24 +6476,91 @@ impl Render for HubView {
                 .text_size(ui_px(14., cx))
                 .line_height(ui_px(21., cx))
                 .child(self.render_title_bar(window, cx))
-                .child(
+                .child({
+                    use gpuicn::resizable::{PaneLimits, Resizable};
+
+                    let mut area: AnyElement = v_flex()
+                        .size_full()
+                        .min_w(px(0.))
+                        .children(notice)
+                        .child(main)
+                        .into_any_element();
+
+                    let left_w = self.shown_dock_width(DockSide::Left);
+                    let right_w = self.shown_dock_width(DockSide::Right);
+
+                    if let Some(inspector) = self.render_inspector(corners, cx) {
+                        let handle = f32::from(left_w > 0.);
+                        let group_w = (viewport_width - left_w - handle)
+                            .max(MAIN_MIN_WIDTH + DockSide::Right.min_width() + 1.);
+                        let first_w = (group_w - right_w - 1.).max(MAIN_MIN_WIDTH);
+                        let hub = cx.entity().downgrade();
+                        area = Resizable::new(
+                            "right-dock-split",
+                            t!("inspector-title"),
+                            px(first_w),
+                        )
+                        .first(area)
+                        .second(inspector)
+                        .first_limits(PaneLimits::new(px(MAIN_MIN_WIDTH), px(10_000.)))
+                        .second_limits(PaneLimits::new(
+                            px(DockSide::Right.min_width()),
+                            px(DockSide::Right.max_width()),
+                        ))
+                        .on_resize(move |new_first, window, cx| {
+                            let _ = hub.update(cx, |this, cx| {
+                                let vw = f32::from(window.viewport_size().width);
+                                let lw = this.shown_dock_width(DockSide::Left);
+                                let h = f32::from(lw > 0.);
+                                let avail = (vw - lw - h - 1.).max(0.);
+                                let width = (avail - f32::from(*new_first)).clamp(
+                                    DockSide::Right.min_width(),
+                                    DockSide::Right.max_width(),
+                                );
+                                this.inspector_manually_narrowed = width < 500.;
+                                this.docks.dock_mut(DockSide::Right).width = width;
+                                this.schedule_save_layout(cx);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element();
+                    }
+
+                    if let Some(left_dock) = self.render_left_sidebar(corners, cx) {
+                        let hub = cx.entity().downgrade();
+                        area = Resizable::new(
+                            "left-dock-split",
+                            t!("titlebar-left-panel"),
+                            px(left_w),
+                        )
+                        .first(left_dock)
+                        .second(area)
+                        .first_limits(PaneLimits::new(
+                            px(DockSide::Left.min_width()),
+                            px(DockSide::Left.max_width()),
+                        ))
+                        .second_limits(PaneLimits::new(px(MAIN_MIN_WIDTH), px(10_000.)))
+                        .on_resize(move |new_first, _, cx| {
+                            let _ = hub.update(cx, |this, cx| {
+                                let width = f32::from(*new_first).clamp(
+                                    DockSide::Left.min_width(),
+                                    DockSide::Left.max_width(),
+                                );
+                                this.docks.dock_mut(DockSide::Left).width = width;
+                                this.schedule_save_layout(cx);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element();
+                    }
+
                     div()
                         .flex()
                         .flex_1()
                         .min_h(px(0.))
-                        .children(self.render_dock(DockSide::Left, corners, cx))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h_full()
-                                .children(self.render_tab_bar(cx))
-                                .children(notice)
-                                .child(main),
-                        )
-                        .children(self.render_file_pane(corners, viewport_width, cx))
-                        .children(self.render_dock(DockSide::Right, corners, cx)),
-                )
+                        .w_full()
+                        .child(area)
+                })
                 .children(
                     self.session_menu
                         .as_ref()
@@ -7035,9 +6572,9 @@ impl Render for HubView {
                         .map(|menu| self.render_project_menu(menu, cx)),
                 )
                 .children(
-                    self.panel_menu
+                    self.inspector_tab_menu
                         .as_ref()
-                        .map(|menu| self.render_panel_menu(menu, cx)),
+                        .map(|menu| self.render_inspector_tab_context_menu(menu, cx)),
                 )
                 .children(
                     self.app_menu
@@ -7154,11 +6691,6 @@ fn render_caption_buttons(window: &Window, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-struct PanelMenu {
-    kind: PanelKind,
-    position: Point<Pixels>,
-}
-
 /// What the pi of a session on another machine does, tab or not.
 fn activity_elsewhere(session: &Path) -> Option<crate::machine::Activity> {
     let (host, session) = remote_path::split(session)?;
@@ -7171,42 +6703,6 @@ fn load_docks(path: &Path) -> Docks {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|state| Docks::from_json(&state["docks"]))
         .unwrap_or_default()
-}
-
-/// The width the file pane was dragged to, in pixels; `None` when it was
-/// never dragged and splits the room beside the docks with the main column.
-fn load_file_pane_width(path: &Path) -> Option<f32> {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|state| state.get("filePaneWidth").and_then(parse_file_pane_width))
-}
-
-fn parse_file_pane_width(value: &Value) -> Option<f32> {
-    let width = value.as_f64()? as f32;
-    width
-        .is_finite()
-        .then(|| width.clamp(FILE_PANE_MIN_WIDTH, FILE_PANE_MAX_WIDTH))
-}
-
-/// Width of the file pane, in pixels: half the room beside the docks when
-/// nothing was dragged, else the dragged width. The main column keeps at least
-/// `main_min` while there is room for it.
-fn effective_file_pane_width(
-    saved: Option<f32>,
-    viewport_width: f32,
-    left_dock_width: f32,
-    right_dock_width: f32,
-    main_min: f32,
-    pane_min: f32,
-    pane_max: f32,
-) -> f32 {
-    let available = viewport_width - left_dock_width - right_dock_width;
-    let room = (available - main_min).clamp(pane_min, pane_max);
-    match saved {
-        Some(width) => width.clamp(pane_min, room),
-        None => (available / 2.).clamp(pane_min, room),
-    }
 }
 
 /// `state.json` in the app data directory. App data lives apart from pi's own
@@ -7298,27 +6794,6 @@ fn write_atomically(path: &Path, value: &Value) -> Result<(), String> {
     fs::rename(&temporary, path).map_err(|error| error.to_string())
 }
 
-/// Moves `item` to `target`'s place, or to the end. False when nothing moved.
-fn move_to<T: Clone + PartialEq>(items: &mut Vec<T>, item: &T, target: Option<&T>) -> bool {
-    let place = |wanted: &T, items: &[T]| items.iter().position(|other| other == wanted);
-    let Some(from) = place(item, items) else {
-        return false;
-    };
-    let to = match target {
-        Some(target) => match place(target, items) {
-            Some(to) => to,
-            None => return false,
-        },
-        None => items.len() - 1,
-    };
-    if from == to {
-        return false;
-    }
-    let item = items.remove(from);
-    items.insert(to, item);
-    true
-}
-
 /// The file name alone, or with the shortest parent that tells same-named
 /// open files apart (`src/index.html`, `docs/index.html`).
 fn file_tab_title(path: &Path, open: &[PathBuf]) -> String {
@@ -7384,68 +6859,6 @@ mod tests {
             assert!(top <= centered + px(0.5));
             assert!(top == px(12.) || (top - centered).abs() <= px(0.5));
         }
-    }
-
-    #[test]
-    fn file_pane_width_is_clamped_when_read() {
-        assert_eq!(parse_file_pane_width(&json!(480.)), Some(480.));
-        assert_eq!(
-            parse_file_pane_width(&json!(10.)),
-            Some(FILE_PANE_MIN_WIDTH)
-        );
-        assert_eq!(
-            parse_file_pane_width(&json!(1e30)),
-            Some(FILE_PANE_MAX_WIDTH)
-        );
-        assert_eq!(parse_file_pane_width(&json!(1e300)), None);
-        assert_eq!(parse_file_pane_width(&json!("520")), None);
-        assert_eq!(parse_file_pane_width(&json!(null)), None);
-    }
-
-    #[test]
-    fn file_pane_splits_the_room_with_main_by_default() {
-        let width = |saved, viewport, left, right| {
-            effective_file_pane_width(
-                saved,
-                viewport,
-                left,
-                right,
-                MAIN_MIN_WIDTH,
-                FILE_PANE_MIN_WIDTH,
-                FILE_PANE_MAX_WIDTH,
-            )
-        };
-        // Left 272 + right 360 on 1264 leaves 632, split 316/316.
-        assert_eq!(width(None, 1264., 272., 360.), 316.);
-        // Both docks hidden.
-        assert_eq!(width(None, 1240., 0., 0.), 620.);
-        // Right dock hidden.
-        assert_eq!(width(None, 1264., 272., 0.), 496.);
-        // A dragged width is kept while the main column has its room.
-        assert_eq!(width(Some(400.), 1400., 272., 360.), 400.);
-        // The window shrinks below the dragged width: main keeps 260.
-        assert_eq!(width(Some(500.), 1200., 272., 360.), 308.);
-        // A dragged width wider than the room left for main is capped.
-        assert_eq!(width(Some(1200.), 1264., 272., 360.), 372.);
-        // The pane keeps its minimum.
-        assert_eq!(width(Some(10.), 1264., 272., 360.), 260.);
-        assert_eq!(width(None, 400., 272., 360.), 260.);
-        // A very wide window caps the pane at its maximum.
-        assert_eq!(width(None, 4000., 0., 0.), 1200.);
-    }
-
-    #[test]
-    fn tabs_of_every_kind_move() {
-        let file = |name: &str| Tab::File(name.into());
-        let mut tabs = vec![file("a"), file("b"), Tab::Settings];
-        assert!(move_to(&mut tabs, &Tab::Settings, Some(&file("a"))));
-        assert!(tabs == [Tab::Settings, file("a"), file("b")]);
-        assert!(move_to(&mut tabs, &Tab::Settings, Some(&file("a"))));
-        assert!(tabs == [file("a"), Tab::Settings, file("b")]);
-        assert!(move_to(&mut tabs, &file("a"), None));
-        assert!(tabs == [Tab::Settings, file("b"), file("a")]);
-        assert!(!move_to(&mut tabs, &file("a"), None));
-        assert!(!move_to(&mut tabs, &file("gone"), None));
     }
 
     #[test]

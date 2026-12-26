@@ -1,4 +1,4 @@
-# Pi GPUI in Simplified Chinese. The source of every text is en.ftl next to this file;
+# Pi Code in Simplified Chinese. The source of every text is en.ftl next to this file;
 # a text that is missing here is shown in English.
 #
 # Keep the ids and the { $names } as they are. Shortcuts are written the macOS
@@ -9,14 +9,14 @@ language-name = 简体中文
 
 ## The menu bar
 
-menu-about = 关于 Pi GPUI
+menu-about = 关于 Pi Code
 menu-check-for-updates = 检查更新…
 menu-settings = 设置…
 menu-services = 服务
-menu-hide = 隐藏 Pi GPUI
+menu-hide = 隐藏 Pi Code
 menu-hide-others = 隐藏其他
 menu-show-all = 全部显示
-menu-quit = 退出 Pi GPUI
+menu-quit = 退出 Pi Code
 menu-file = 文件
 menu-new-session = 新建会话
 menu-close-session = 关闭会话
@@ -65,7 +65,7 @@ titlebar-left-panel = 左侧面板
 titlebar-right-panel = 右侧面板
 titlebar-downloading = 正在下载 { $version }
 titlebar-restart-to-update = 重启以更新
-titlebar-downloaded = Pi GPUI { $version } 已下载
+titlebar-downloaded = Pi Code { $version } 已下载
 titlebar-dismiss = 忽略
 titlebar-minimize = 最小化
 titlebar-restore = 还原
@@ -103,7 +103,7 @@ hub-move-to-the-left = 移到左侧
 hub-move-to-the-right = 移到右侧
 hub-hide-panel = 隐藏面板
 hub-check-for-updates = 检查更新
-hub-about = 关于 Pi GPUI
+hub-about = 关于 Pi Code
 hub-quit = 退出
 hub-reload-project = 重新加载这个项目的会话
 hub-remove-while-running = 正在运行：请先停止
@@ -138,11 +138,11 @@ hub-close-all-question = pi 正在 { $count } 个会话中工作。仍要全部�
 
 ## Notices and questions of the window
 
-hub-up-to-date = Pi GPUI { $version } 已是最新版本。
-hub-update-ready = Pi GPUI { $version } 已就绪：请点按标题栏中的“重启以更新”。
-hub-update-available = Pi GPUI { $version } 可以更新了：点按左侧面板底部的提示，查看更新内容并下载。
+hub-up-to-date = Pi Code { $version } 已是最新版本。
+hub-update-ready = Pi Code { $version } 已就绪：请点按标题栏中的“重启以更新”。
+hub-update-available = Pi Code { $version } 可以更新了：点按左侧面板底部的提示，查看更新内容并下载。
 hub-update-failed = 更新失败：{ $error }
-hub-updated = 已更新到 Pi GPUI { $version }（原版本 { $previous }）。
+hub-updated = 已更新到 Pi Code { $version }（原版本 { $previous }）。
 hub-restart-question = pi 仍在工作。仍要重启吗？
 hub-restart-about = 正在进行的工作会停止，会话本身已保存。
 hub-restart = 重启
@@ -171,11 +171,11 @@ setup-chip-did-not-start = pi 未能启动
 setup-chip-update-needed = pi { $version } · 需要更新
 setup-chip-not-supported = pi { $version } · 暂不支持
 setup-install-title = 安装 pi 即可开始
-setup-install-about = Pi GPUI 是 pi 编程智能体的窗口。pi 只需安装一次，模型、扩展和会话都与终端共用。
+setup-install-about = Pi Code 是 pi 编程智能体的窗口。pi 只需安装一次，模型、扩展和会话都与终端共用。
 setup-update-title = 更新 pi
 setup-update-about = 已安装 pi { $version }。本应用需要 pi { $needed } 或更高版本。
 setup-newer-title = pi { $major }.{ $minor } 比本应用新
-setup-newer-about = 这个版本的 Pi GPUI 支持 pi { $major }.x。更新版本的应用可能支持 pi { $installed }。
+setup-newer-about = 这个版本的 Pi Code 支持 pi { $major }.x。更新版本的应用可能支持 pi { $installed }。
 setup-failed-title = 无法启动 pi
 setup-failed-about = 找到了 pi，但 `pi --version` 没有响应。
 setup-copy = 复制
@@ -295,6 +295,17 @@ chat-earlier-lines = … 前面还有 { $count } 行
 # How fast an answer was written: "48 tok/s", "1.2k tokens in 25.7 s".
 chat-speed-rate = { $rate } token/秒
 chat-speed-detail = { $seconds } 秒输出 { $tokens } token
+chat-usage-card-title = 用量
+chat-usage-card-input = 输入 Token
+chat-usage-card-output = 输出 Token
+chat-usage-card-cache-read = 缓存读取
+chat-usage-card-cache-hit = 缓存命中率
+chat-usage-card-total = 总 Token
+chat-usage-card-ttft = 首个 Token 时间
+chat-usage-card-duration = 总耗时
+chat-usage-card-tps = Token/秒
+chat-usage-card-ms = { $ms } ms
+chat-usage-card-seconds = { $seconds } 秒
 chat-copy-code = 复制代码
 chat-copy-as-markdown = 复制为 Markdown
 chat-copy-message = 复制消息
@@ -343,6 +354,15 @@ chat-unknown-for-this-model = 这个模型的数值未知
 chat-compacts-automatically-at = 用到 { $percent }% 时自动压缩
 chat-automatic-compaction-is-off = 自动压缩已关闭
 chat-context-window = 上下文窗口
+chat-context-budget = 上下文构成
+chat-budget-system-prompt = 系统提示词
+chat-budget-system-tools = 内置工具
+chat-budget-mcp-tools = MCP 工具
+chat-budget-skills = 技能
+chat-budget-memory-files = 记忆文件
+chat-budget-messages = 对话消息
+chat-budget-reserve = 压缩预留
+chat-budget-free = 剩余空间
 chat-last-turn = 上一轮
 chat-cache-share = { $percent }% 来自缓存
 chat-expires-in = 过期倒计时
@@ -681,9 +701,9 @@ login-logout-failed = pi auth logout 失败
 
 piup-not-tested-chip = pi { $version } · 尚未测试
 piup-not-tested-tooltip = 本应用测试过的 pi 最高为 { $major }.{ $minor }.x。应该可以正常使用；请检查应用更新。
-piup-works = 可与这个版本的 Pi GPUI 配合使用。
+piup-works = 可与这个版本的 Pi Code 配合使用。
 piup-not-tested = 尚未与本应用一起测试（测试到 { $major }.{ $minor }.x）。应该可以正常使用；如果出问题，请检查应用更新。
-piup-too-new = 本应用支持 pi { $major }.x。请先更新 Pi GPUI，或等待支持 pi { $latest } 的版本。
+piup-too-new = 本应用支持 pi { $major }.x。请先更新 Pi Code，或等待支持 pi { $latest } 的版本。
 piup-title = pi 更新
 piup-update-pi = 更新 pi
 piup-updating-pi-to = 正在把 pi 更新到 { $latest }
@@ -707,8 +727,8 @@ piup-extensions = { $count } 个扩展
 piup-update-all = 全部更新（{ $count }）
 piup-updating-extensions = 正在更新 { $count } 个扩展
 
-appup-available = Pi GPUI { $version } 可以更新
-appup-title = Pi GPUI 更新
+appup-available = Pi Code { $version } 可以更新
+appup-title = Pi Code 更新
 appup-about = 更新会在后台下载。准备好后，标题栏中会出现“重启以更新”。
 appup-download = 下载
 appup-see-changes = 查看更新内容
@@ -745,19 +765,19 @@ update-rate-limited = GitHub 暂时限制了来自这个网络的更新检查。
 update-github-did-not-answer = GitHub 没有响应：{ $error }
 update-no-home = 没有主目录
 update-no-app-inside = 下载的文件中没有应用
-update-wrong-app = 下载的不是 Pi GPUI { $version }（{ $identifier } { $found }）
+update-wrong-app = 下载的不是 Pi Code { $version }（{ $identifier } { $found }）
 update-cannot-write-move = 无法写入应用所在的 { $folder }（{ $error }）；请把应用移到有写入权限的文件夹
 update-app-does-not-run = 下载的应用无法运行：{ $error }
-update-wrong-version = 下载的不是 Pi GPUI { $version }（{ $found }）
+update-wrong-version = 下载的不是 Pi Code { $version }（{ $found }）
 update-cannot-write = 无法写入应用所在的 { $folder }（{ $error }）
 update-could-not-replace = 无法替换应用：{ $error }
 update-could-not-install = 无法安装更新：{ $error }
 update-app-has-no-name = 应用没有名称
 update-missing-key = 下载的应用中没有 { $key }
-update-not-signed-by-developer = 更新不是由 Pi GPUI 的开发者签名的，因此没有安装，当前版本保持不变（{ $error }）
-update-not-signed = Pi GPUI { $version } 没有签名，因此没有安装，当前版本保持不变。新版本在全部构建完成后才会获得签名。
-update-signature-not-valid = Pi GPUI { $version } 的签名无效，因此没有安装，当前版本保持不变
-update-signature-other-version = Pi GPUI { $version } 的签名属于版本 { $found }，因此没有安装，当前版本保持不变
+update-not-signed-by-developer = 更新不是由 Pi Code 的开发者签名的，因此没有安装，当前版本保持不变（{ $error }）
+update-not-signed = Pi Code { $version } 没有签名，因此没有安装，当前版本保持不变。新版本在全部构建完成后才会获得签名。
+update-signature-not-valid = Pi Code { $version } 的签名无效，因此没有安装，当前版本保持不变
+update-signature-other-version = Pi Code { $version } 的签名属于版本 { $found }，因此没有安装，当前版本保持不变
 update-signature-other-file = 更新的签名不包含 { $file }，因此没有安装，当前版本保持不变
 update-download-changed = 下载的文件不是已签名的文件，因此没有安装，当前版本保持不变
 
@@ -882,3 +902,370 @@ machine-pi-gone = 连接断开期间 pi 停止了，例如因为机器重启。�
 machine-pi-taken = 此会话已在另一个窗口或另一台电脑上打开。
 machine-wrong-project = 此项目所在的机器已不在任何配置中。
 pi-not-found-there = 在 { $host } 上找不到 pi。请在那里安装，或在设置中指定路径。
+
+
+## Permissions, project trust, queues and background attention
+
+perm-mode-plan = 规划模式（只读）
+perm-mode-plan-short = 规划
+perm-mode-plan-desc = 仅探索与制定方案，不修改文件或执行变更命令。
+perm-mode-dont-ask = 静默拒绝
+perm-mode-dont-ask-short = 严格
+perm-mode-dont-ask-desc = 遇到需要审批的工具时直接拒绝，不弹窗询问。
+perm-mode-default = 执行前询问
+perm-mode-default-short = 询问
+perm-mode-default-desc = 写入文件或运行命令前请求你的确认。
+perm-mode-accept-edits = 自动允许编辑
+perm-mode-accept-edits-short = 允许编辑
+perm-mode-accept-edits-desc = 自动批准文件编辑；Shell 命令仍会询问。
+perm-mode-auto = 自动模式
+perm-mode-auto-short = 自动
+perm-mode-auto-desc = 自动放行常规工具；高风险操作仍会询问。
+perm-mode-bypass = 跳过全部审批
+perm-mode-bypass-short = 放行
+perm-mode-bypass-desc = 直接执行所有本地工具，不进行审批拦截。
+perm-popover-title = 权限模式
+perm-popover-subtitle = 按风险从只读到完全放行依次递增
+perm-mode-tooltip = 权限模式：{ $mode }
+perm-banner-queue = 第 { $current } / { $total } 项
+perm-risk-high = 高风险
+perm-risk-review = 需确认
+perm-risk-low = 低风险
+perm-subagent-badge = 子智能体
+perm-destructive-alert = 高危命令片段：
+perm-details-show = 详情
+perm-details-hide = 收起详情
+perm-allow-once = 允许一次
+perm-allow-session = 本会话允许
+perm-allow-always = 始终允许
+perm-allow-always-rule = 始终允许（{ $rule }）
+perm-reject = 拒绝
+perm-reason-toggle = 填写原因…
+perm-reason-placeholder = 可选：填写拒绝原因…
+perm-send-denial = 发送拒绝
+
+trust-banner-title = 此项目包含可改变 Pi 行为的本地配置
+trust-banner-body = { $path } 包含项目级资源（配置、扩展、技能、提示词、主题或系统提示词）。在信任此项目之前，Pi 不会加载它们。
+trust-and-remember = 信任并记住
+trust-this-session = 仅本次会话信任
+trust-dont-trust = 不信任
+trust-parent-folder = 信任上级目录
+trust-untrusted-notice = 项目资源未被信任，Pi 当前未加载它们。
+trust-button = 信任…
+
+chat-pause = 暂停
+chat-pausing = 正在暂停…
+chat-pause-tooltip = 当前步骤完成后优雅暂停（按 Esc 立即停止）
+chat-pausing-force-stop-tooltip = 正在等待当前步骤结束——再次点击立即强制停止
+chat-resume = 继续运行
+chat-continue = 继续
+chat-follow-up = 排队
+chat-paused-title = 已暂停
+chat-stopped-title = 尚未完成便已停止
+chat-queue-header = 已排队 { $count } 条消息
+chat-queue-steer-badge = 插队
+chat-queue-followup-badge = 后续
+chat-queue-clear = 清空队列
+chat-queue-edit = 编辑
+chat-queue-steer-now = 立即插队
+chat-plan-ready = 方案已就绪
+chat-plan-keep-planning = 继续规划
+chat-plan-execute-auto = 执行（自动）
+chat-plan-execute-accept-edits = 执行（允许编辑）
+chat-plan-execute-prompt = 请按上述方案开始执行。
+chat-post-turn-files = 已更新 { $count } 个文件
+chat-post-turn-review = 查看变更
+
+titlebar-need-you = { $count } 个待处理
+titlebar-need-you-tooltip = 跳转到下一个需要你处理的会话
+titlebar-approval-waiting = { $count } 项待审批
+
+
+## Pie transcript: thoughts, codemode and completed-turn folding
+
+chat-thought-label = 思考
+chat-thought-steps = { $count } 步
+chat-codemode-label = 代码
+chat-codemode-lines = { $count } 行
+chat-group-worked = 执行了 { $count } 步
+chat-group-scripts = 运行了 { $count } 个脚本
+chat-group-tools = { $count } 次工具调用
+chat-group-failed = { $count } 项失败
+chat-turn-worked-for = 用时 { $duration }
+chat-turn-thought-for = 思考了 { $duration }
+chat-turn-worked-fallback = 思考与执行
+narrator-dur-s = { $secs }秒
+narrator-dur-m = { $mins }分钟
+narrator-dur-ms = { $mins }分钟 { $secs }秒
+narrator-dur-h = { $hours }小时
+narrator-dur-hm = { $hours }小时 { $mins }分钟
+narrator-thinking = 思考中…
+narrator-working = 处理中…
+narrator-completed = 已完成 { $count } 步
+narrator-more = +{ $count } 项
+narrator-live-reading = 正在读取 { $target }
+narrator-live-reading-file = 正在读取文件…
+narrator-live-creating = 正在创建 { $target }
+narrator-live-creating-file = 正在创建文件…
+narrator-live-editing = 正在编辑 { $target }
+narrator-live-editing-file = 正在编辑文件…
+narrator-live-running = 正在运行 { $target }
+narrator-live-running-cmd = 正在运行命令…
+narrator-live-searching = 正在搜索 "{ $target }"
+narrator-live-searching-code = 正在搜索代码…
+narrator-live-finding = 正在查找 { $target }
+narrator-live-finding-files = 正在查找文件…
+narrator-live-script = 正在运行脚本 · { $target }
+narrator-live-script-generic = 正在运行脚本…
+narrator-edited-one = 编辑了 { $first }
+narrator-edited-two = 编辑了 { $first }、{ $second }
+narrator-edited-many = 编辑了 { $first } 及另外 { $rest } 个文件
+narrator-read-one = 读取了 { $first }
+narrator-read-two = 读取了 { $first }、{ $second }
+narrator-read-many = 读取了 { $first } 及另外 { $rest } 个文件
+narrator-ran-one = 运行了 { $first }
+narrator-ran-many = 运行了 { $first } 及另外 { $rest } 条命令
+narrator-searched-one = 搜索了 "{ $first }"
+narrator-searched-many = 搜索了 "{ $first }" 及另外 { $rest } 次
+narrator-facet-edit = 编辑了 { $count } 个文件
+narrator-facet-read = 读取了 { $count } 个文件
+narrator-facet-command = 运行了 { $count } 条命令
+narrator-facet-search = 搜索了 { $count } 次
+narrator-facet-script = 运行了 { $count } 个脚本
+narrator-facet-tool = { $count } 次工具调用
+
+
+## Phase 3: Diff review comments, git worktrees and integrated terminal
+
+changes-comment-placeholder = 输入评审意见…
+changes-comment-save = 添加
+changes-comment-cancel = 取消
+changes-comment-line-tooltip = 点击此行添加评审意见
+changes-send-comments = 发送 { $count } 条评论到对话
+changes-clear-comments = 清空
+changes-review-prompt-header = 请根据以下针对当前改动的评审意见进行修改：
+
+worktree-create-tooltip = Git Worktree 管理
+worktree-title = Git Worktree 隔离工作区
+worktree-branch-placeholder = 新分支名（例如 feat/my-task）…
+worktree-create-button = 创建
+worktree-cancel-button = 取消
+worktree-open-button = 打开
+worktree-remove-button = 移除
+worktree-main-badge = 主目录
+worktree-created = 已打开 Worktree：{ $branch }
+worktree-removed = 已移除 Worktree
+worktree-none = 暂无其他 Worktree
+
+panel-terminal = 终端
+menu-terminal = 终端
+terminal-no-workspace = 打开一个项目会话即可启动终端
+terminal-clear = 清屏
+terminal-restart = 重启终端
+terminal-exited = 终端已退出（{ $code }）
+terminal-failed = 无法启动终端：{ $error }
+
+
+## Phase 1 Upgrade: Landing hero, context strip, unified tray and jump-to-latest
+
+chat-landing-headline = 在 { $project } 中要做些什么？
+chat-jump-to-latest = 回到底部
+chat-queue-remove = 从队列移除
+chat-recovery-title = 运行已中断
+chat-recovery-default-summary = 上一次运行尚未完成即中断。
+chat-recovery-unresolved-tools = 上一次运行有 { $count } 个未完成的工具调用
+chat-recovery-discard = 丢弃
+
+tray-show-secondary = 展开
+tray-collapse-queued = 收起队列项
+tray-collapsed-annotations = { $count } 条批注
+tray-collapsed-queued = { $count } 条排队中
+tray-collapsed-post-turn = 文件已更新
+
+context-local-label = 本地
+context-worktree-label = Worktree
+context-local-tooltip = 直接在当前仓库中运行。点击切换为发送首条消息时自动创建隔离 Git Worktree。
+context-worktree-armed-tooltip = 已武装：发送首条消息时将自动创建隔离 Git Worktree。点击切回本地模式。
+context-open-project = 打开项目文件夹…
+context-branches-header = 分支
+context-branch-tooltip = 当前 Git 分支：{ $branch }
+context-branch-dirty-tooltip = 当前 Git 分支：{ $branch }（{ $count } 项未提交）
+context-branch-dirty-count = { $count } 项改动
+context-new-worktree-chat = 新建 Worktree 会话…
+context-branch-switch-failed = 无法切换到分支 { $branch }：{ $error }
+context-worktree-promote-failed = 无法创建 Worktree：{ $error }
+context-worktree-promoting = 正在创建隔离 Worktree…
+
+## Phase 2 Upgrade: Context chips, GitHub # refs, paste folding, slash groups and permission UX
+
+ctx-kind-quote = 引用
+ctx-kind-annotations = 批注
+ctx-kind-github = GitHub
+ctx-kind-sidecar-linked = 关联主会话
+ctx-kind-sidecar-conclusion = 伴随结论
+ctx-remove = 移除
+ctx-copy = 复制
+ctx-expand-into-editor = 展开到输入框
+
+gh-ref-loading = 正在加载 GitHub PR 与 Issue…
+gh-ref-group-prs = Pull Requests
+gh-ref-group-issues = Issues
+
+paste-snippet-chip = 已粘贴文本 · { $count } 行
+paste-snippet-expand-hint = 点击展开全文（共 { $count } 行）
+
+slash-group-commands = 命令
+slash-group-prompts = 提示词模板
+slash-group-skills = 技能
+
+perm-rules-none = 暂未配置自定义权限规则
+perm-rules-count = 已启用 { $count } 条自定义权限规则
+perm-project-access = 项目访问权限
+perm-project-access-explain = 控制是否加载此仓库 .pi/ 目录下的项目级配置、技能与扩展。
+perm-access-full = 完全信任
+perm-access-asked = 待确认信任
+perm-access-untrusted = 受限模式
+perm-diff-more-lines = 其余 { $count } 行
+
+composer-attach-tooltip = 添加文件或图片附件
+composer-attach-prompt = 选择要附加的文件
+model-provider-all = 全部
+
+## Phase 3 Upgrade: Thinking modes, Codemode details, user bubbles, checkpoints, minimap & lightbox
+
+settings-thinking-display = 思考过程显示
+settings-thinking-display-about = 控制模型推理块的呈现方式：完全隐藏、折叠摘要或默认展开。
+settings-thinking-hidden = 隐藏
+settings-thinking-summary = 摘要
+settings-thinking-expanded = 展开
+
+user-edit-tooltip = 原地编辑并重发
+user-edit-cancel = 取消
+user-edit-send = 发送
+user-resend-tooltip = 重新发送此消息
+user-msg-show-full = 展开全文
+user-msg-show-less = 收起
+
+tool-diff-badge-tooltip = 点击在右侧 Diff 面板查看变更
+codemode-calls-badge = { $count } 次子调用
+codemode-show-all = 展开全部 { $count } 次调用
+codemode-show-fewer = 收起部分调用
+codemode-drawer-script = 脚本源码
+codemode-drawer-output = 输出与控制台
+codemode-drawer-error = 脚本错误
+
+turn-modified-files = 本轮修改了 { $count } 个文件
+turn-files-review = 审阅变更
+
+checkpoint-restore-tooltip = 恢复工作区文件到此轮提问前的状态
+checkpoint-restore-title = 恢复文件到此检查点？
+checkpoint-restore-body = 此操作将把工作区文件还原到本轮发送前自动拍摄的快照，不会修改 Git HEAD 或提交历史。
+checkpoint-computing-diff = 正在对比受影响的文件…
+checkpoint-no-changes = 当前工作区与该检查点完全一致。
+checkpoint-cancel = 取消
+checkpoint-confirm = 恢复文件
+checkpoint-restored = 已从检查点恢复 { $count } 个文件。
+checkpoint-restore-failed = 无法恢复检查点：{ $error }
+
+lightbox-image = 图片预览
+lightbox-open-external = 外部打开
+lightbox-click-to-zoom = 点击放大查看图片
+
+## Phase 4 Upgrade: Rich Markdown alerts, code header copy feedback & universal annotations
+
+md-alert-note = 说明
+md-alert-tip = 提示
+md-alert-important = 重要
+md-alert-warning = 警告
+md-alert-caution = 注意
+md-code-label = 代码
+md-copied = 已复制
+
+annot-source-transcript = 对话内容
+annot-source-diff = 变更 Diff
+annot-source-terminal = 终端输出
+annot-action-annotate = 批注
+annot-action-sidecar = 问伴随助手
+annot-action-quote = 引用
+annot-modal-title = 添加批注
+annot-note-placeholder = 输入你对这段内容的批注或追问…
+annot-send-main = 填入主输入框
+annot-add-to-pool = 加入批注池
+annot-pool-chip-label = { $count } 条批注
+annot-tray-header = { $count } 条待发送批注
+annot-tray-insert = 注入输入框
+terminal-annotate-tooltip = 批注最近的终端输出
+
+## Phase 5 Upgrade: Sidecar companion chat thread
+
+panel-sidecar = 伴随对话
+menu-sidecar = 伴随对话
+sidecar-linked = 关联主对话
+sidecar-standalone = 独立模式
+sidecar-linked-tooltip = 自动携带主会话最新上下文，方便随时针对当前进展追问。
+sidecar-standalone-tooltip = 独立伴随线程，不携带主会话上下文。
+sidecar-send-conclusion = 回传主对话
+sidecar-send-conclusion-tooltip = 将伴随对话的最新结论作为上下文胶囊送回主输入框。
+sidecar-new-thread = 新建伴随对话
+sidecar-empty-hint = 在此随时追问细节或查源码，不会打断主对话流程。
+sidecar-no-workspace = 打开一个项目会话即可启用伴随对话。
+
+## Tabs & Right Inspector Workbench Upgrade
+
+inspector-title = 右侧工作台
+inspector-new-tab = 新建标签页
+inspector-tab-actions = 标签页操作
+inspector-close-tab = 关闭标签页
+inspector-close-others = 关闭其他标签页
+inspector-close-right = 关闭右侧标签页
+inspector-close-all = 关闭全部标签页
+inspector-empty-title = 尚未打开标签页
+inspector-empty-about = 点击上方 + 或下方快捷按钮，打开文件、变更、终端、伴随对话或会话信息。
+inspector-open-in-finder = 在访达中显示
+inspector-copy-relative-path = 复制相对路径
+inspector-copy-file-list = 复制修改文件列表
+inspector-tab-session-info = 会话信息
+inspector-tab-review = 变更审阅
+inspector-turn-review-scope = 本轮变更
+inspector-turn-review-show-all = 查看全部变更
+inspector-turn-review-empty = 本轮修改的文件当前没有未提交的变更。
+inspector-file-diff-scope = 单文件 Diff
+inspector-file-diff-empty = 该文件当前没有未提交的变更。
+
+titlebar-history-back = 后退
+titlebar-history-forward = 前进
+titlebar-back-to-session = 返回会话
+
+session-info-overview = 概览
+session-info-commands = 命令与技能
+session-info-runtime = 运行态
+session-info-no-session = 打开一个项目会话即可查看其运行态信息。
+session-info-model = 模型
+session-info-thinking = 思考深度
+session-info-permission = 权限模式
+session-info-workspace = 工作区
+session-info-session-file = 会话文件
+session-info-ephemeral = 尚未保存的会话
+session-info-context = 上下文窗口
+session-info-tokens = Token 消耗
+session-info-tokens-in = 输入
+session-info-tokens-out = 输出
+session-info-tokens-cache-read = 缓存读取
+session-info-tokens-cache-write = 缓存写入
+session-info-cost = 预估费用
+session-info-activity = 对话活动
+session-info-turns = 对话轮次
+session-info-messages = 消息数
+session-info-tool-calls = 工具调用
+session-info-budget = 上下文占比拆解
+session-info-capabilities = 运行时能力
+session-info-cap-supported = 已支持
+session-info-cap-unavailable = 不可用
+session-info-commands-empty = 当前尚未加载斜杠命令或技能。
+session-info-open-full = 查看会话信息 →
+
+
+
+
+
+

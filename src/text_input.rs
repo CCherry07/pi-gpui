@@ -28,7 +28,7 @@ pub const KEY_CONTEXT: &str = "TextInput";
 const LINE_HEIGHT: f32 = 22.;
 /// Room the height limit leaves for the padding above and below the lines.
 const MAX_HEIGHT_PADDING: f32 = 18.;
-const MAX_VISIBLE_LINES: f32 = 10.;
+const MAX_VISIBLE_LINES: f32 = 6.;
 /// A masked field wraps its dots up to this many rows, then scrolls.
 const MAX_MASKED_LINES: f32 = 3.;
 /// Shown for every character of a masked field.
@@ -81,6 +81,7 @@ actions!(
         Undo,
         Redo,
         Paste,
+        PastePlain,
         Copy,
         Cut,
         ShowCharacterPalette,
@@ -135,7 +136,7 @@ fn bind_linux_keys(cx: &mut App) {
         KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("shift-insert", Paste, context),
-        KeyBinding::new("ctrl-shift-v", Paste, context),
+        KeyBinding::new("ctrl-shift-v", PastePlain, context),
         KeyBinding::new("ctrl-c", Copy, context),
         KeyBinding::new("ctrl-insert", Copy, context),
         KeyBinding::new("ctrl-x", Cut, context),
@@ -193,6 +194,7 @@ fn bind_mac_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, context),
         KeyBinding::new("cmd-shift-z", Redo, context),
         KeyBinding::new("cmd-v", Paste, context),
+        KeyBinding::new("alt-shift-cmd-v", PastePlain, context),
         KeyBinding::new("cmd-c", Copy, context),
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
@@ -213,7 +215,6 @@ struct Snapshot {
 
 /// Shaped text: one wrapped line per hard line. Shared with read-only
 /// selectable text in the transcript.
-#[derive(Clone)]
 pub(crate) struct TextLayout {
     pub(crate) lines: Vec<WrappedLine>,
     /// Byte offset where each hard line starts.
@@ -340,6 +341,8 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     single_line: bool,
+    /// Optional minimum visible line count for multi-line composers (e.g. 2 lines).
+    min_lines: Option<f32>,
     /// Shows a dot per character (passwords, keys); copy and cut do nothing.
     masked: bool,
     /// Up and Down go to the parent even in a multi-line field (e.g. while a
@@ -394,6 +397,7 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: placeholder.into(),
             single_line: false,
+            min_lines: None,
             masked: false,
             vertical_passthrough: false,
             edge_passthrough: false,
@@ -431,6 +435,12 @@ impl TextInput {
     /// Highlights `@` file mentions in the field in the accent color, like chips.
     pub fn with_mentions(mut self) -> Self {
         self.mentions_enabled = true;
+        self
+    }
+
+    /// Sets a minimum number of visible lines for a multi-line composer.
+    pub fn with_min_lines(mut self, lines: f32) -> Self {
+        self.min_lines = Some(lines.max(1.));
         self
     }
 
@@ -533,14 +543,33 @@ impl TextInput {
         chips
     }
 
-    /// The text to send: chips become the paths they stand for.
+    /// The text to send: file/image chips become their paths, snippet chips expand to full text.
     pub fn submit_text(&self) -> String {
         let mut text = self.content.to_string();
         for (range, index) in self.chips().into_iter().rev() {
-            let path = self.attachments[index].path.display().to_string();
-            text.replace_range(range, &path);
+            let attachment = &self.attachments[index];
+            let replacement = match attachment.kind {
+                AttachmentKind::Snippet => attachment.snippet_text.clone().unwrap_or_default(),
+                AttachmentKind::Image | AttachmentKind::File => {
+                    attachment.path.display().to_string()
+                }
+            };
+            text.replace_range(range, &replacement);
         }
         text
+    }
+
+    pub fn cursor_byte_offset(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    pub fn replace_byte_range(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_range(range, replacement, cx);
     }
 
     /// The text with the files behind its chips, to be put back later.
@@ -581,7 +610,7 @@ impl TextInput {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            self.insert_attachment(name, linked, kind, cx);
+            self.insert_attachment(name, linked, kind, None, cx);
         }
     }
 
@@ -590,6 +619,7 @@ impl TextInput {
         base_label: String,
         path: std::path::PathBuf,
         kind: AttachmentKind,
+        snippet_text: Option<String>,
         cx: &mut Context<Self>,
     ) {
         // Labels are unique, so a chip always maps back to one attachment.
@@ -603,7 +633,12 @@ impl TextInput {
             label = format!("{} ({copy})", base_label.replace(['[', ']'], ""));
             copy += 1;
         }
-        let attachment = Attachment { label, path, kind };
+        let attachment = Attachment {
+            label,
+            path,
+            kind,
+            snippet_text,
+        };
         let token = attachment.token();
         self.attachments.push(attachment);
 
@@ -1208,9 +1243,13 @@ impl TextInput {
         cx.notify();
     }
 
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_text(true, cx);
+    }
+
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if !self.attachments_enabled {
-            self.paste_text(cx);
+            self.paste_text(true, cx);
             return;
         }
         // Linux asks wl-paste or xclip for copied files, which can take a
@@ -1245,19 +1284,36 @@ impl TextInput {
             match attachments::save_clipboard_image(&image) {
                 Ok(path) => {
                     let label = self.image_label();
-                    self.insert_attachment(label, path, AttachmentKind::Image, cx);
+                    self.insert_attachment(label, path, AttachmentKind::Image, None, cx);
                 }
                 Err(error) => eprintln!("pi-gpui: could not save the pasted image: {error}"),
             }
             return;
         }
-        self.paste_text(cx);
+        self.paste_text(false, cx);
     }
 
-    /// Puts the clipboard's text at the cursor.
-    fn paste_text(&mut self, cx: &mut Context<Self>) {
+    /// Puts the clipboard's text at the cursor, folding very large text pastes
+    /// into a compact snippet chip unless `force_plain` (`⌥⇧⌘V` / `Ctrl+Shift+V`) is set.
+    fn paste_text(&mut self, force_plain: bool, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = self.normalize(&text);
+            if !force_plain
+                && self.attachments_enabled
+                && !self.single_line
+                && attachments::should_fold_pasted_text(&text)
+            {
+                let lines = attachments::line_count(&text);
+                let label = t!("paste-snippet-chip", count = lines);
+                self.insert_attachment(
+                    label,
+                    std::path::PathBuf::new(),
+                    AttachmentKind::Snippet,
+                    Some(text),
+                    cx,
+                );
+                return;
+            }
             self.record_undo(EditKind::Other);
             self.replace(self.selected_range.clone(), &text);
             self.goal_x = None;
@@ -1304,6 +1360,29 @@ impl TextInput {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Clicking a folded paste snippet chip expands its full text inline into the editor.
+        if event.click_count == 1
+            && let Some((_, index)) = self
+                .chip_bounds
+                .iter()
+                .find(|(bounds, _)| bounds.contains(&event.position))
+                .copied()
+            && self
+                .attachments
+                .get(index)
+                .is_some_and(|a| a.kind == AttachmentKind::Snippet)
+            && let Some((range, _)) = self.chips().into_iter().find(|(_, idx)| *idx == index)
+            && let Some(full_text) = self.attachments[index].snippet_text.clone()
+        {
+            self.hovered_chip = None;
+            self.record_undo(EditKind::Other);
+            self.replace(range, &full_text);
+            self.goal_x = None;
+            self.plugin_insertion = None;
+            cx.notify();
+            return;
+        }
+
         let offset = self.index_for_mouse_position(event.position);
         self.goal_x = None;
         match event.click_count {
@@ -1558,17 +1637,35 @@ impl TextElement {
             input.chips()
         };
         let mentions = input.mention_ranges(&chips);
-        if (!chips.is_empty() || !mentions.is_empty()) && input.marked_range.is_none() {
+        let syntax_tokens = if input.mentions_enabled
+            && !input.content.is_empty()
+            && !input.masked
+            && input.marked_range.is_none()
+        {
+            syntax_token_ranges(&input.content, &chips, &mentions)
+        } else {
+            Vec::new()
+        };
+        if (!chips.is_empty() || !mentions.is_empty() || !syntax_tokens.is_empty())
+            && input.marked_range.is_none()
+        {
             let accent = cx.theme().colors.text_accent;
-            let mut styled: Vec<Range<usize>> = chips
+            let info = cx.theme().colors.info;
+            let mut styled: Vec<(Range<usize>, gpui::Hsla)> = chips
                 .into_iter()
-                .map(|(range, _)| range)
-                .chain(mentions)
+                .map(|(range, _)| (range, accent))
+                .chain(mentions.into_iter().map(|range| (range, accent)))
+                .chain(syntax_tokens.into_iter().map(|(range, is_hash)| {
+                    (range, if is_hash { info } else { accent })
+                }))
                 .collect();
-            styled.sort_by_key(|range| range.start);
+            styled.sort_by_key(|(range, _)| range.start);
             let mut runs = Vec::new();
             let mut position = 0;
-            for range in styled {
+            for (range, tok_color) in styled {
+                if range.start < position {
+                    continue;
+                }
                 if range.start > position {
                     runs.push(TextRun {
                         len: range.start - position,
@@ -1577,7 +1674,7 @@ impl TextElement {
                 }
                 runs.push(TextRun {
                     len: range.len(),
-                    color: accent,
+                    color: tok_color,
                     ..run.clone()
                 });
                 position = range.end;
@@ -1616,14 +1713,6 @@ impl TextElement {
             _ => vec![run],
         };
         (text, runs)
-    }
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -1805,8 +1894,21 @@ impl Element for TextElement {
                 chips.extend(quads.into_iter().map(|quad| (quad, *index)));
             }
             if input.marked_range.is_none() {
-                for range in input.mention_ranges(&input_chips) {
-                    push_pills(range, colors.text_accent, &mut mention_pills);
+                let mentions = input.mention_ranges(&input_chips);
+                for range in &mentions {
+                    push_pills(range.clone(), colors.text_accent, &mut mention_pills);
+                }
+                if input.mentions_enabled {
+                    for (range, is_hash) in
+                        syntax_token_ranges(&input.content, &input_chips, &mentions)
+                    {
+                        let tint = if is_hash {
+                            colors.info
+                        } else {
+                            colors.text_accent
+                        };
+                        push_pills(range, tint, &mut mention_pills);
+                    }
                 }
             }
         }
@@ -1898,24 +2000,61 @@ impl TextInput {
                         .rounded(px(4.)),
                 )
                 .into_any_element(),
-            AttachmentKind::File => div()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(ui_px(12., cx))
-                .text_color(colors.text_muted)
-                .child(
-                    std::fs::read_link(&attachment.path)
-                        .unwrap_or_else(|_| attachment.path.clone())
-                        .display()
-                        .to_string(),
-                )
-                .into_any_element(),
+            AttachmentKind::Snippet => {
+                let raw = attachment.snippet_text.as_deref().unwrap_or_default();
+                let preview: String = raw.lines().take(8).collect::<Vec<_>>().join("\n");
+                let total_lines = attachments::line_count(raw);
+                div()
+                    .max_w(px(380.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .child(
+                        gpui::div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                gpui::div()
+                                    .font_family(
+                                        crate::settings::Settings::get(cx)
+                                            .buffer_font_family
+                                            .clone(),
+                                    )
+                                    .text_size(ui_px(11.5, cx))
+                                    .text_color(colors.text)
+                                    .child(preview),
+                            )
+                            .child(
+                                gpui::div()
+                                    .text_size(ui_px(10.5, cx))
+                                    .text_color(colors.text_muted)
+                                    .child(t!("paste-snippet-expand-hint", count = total_lines)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            AttachmentKind::File => {
+                let resolved = std::fs::read_link(&attachment.path)
+                    .unwrap_or_else(|_| attachment.path.clone());
+                crate::ui::h_flex()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(ui_px(12., cx))
+                    .text_color(colors.text_muted)
+                    .child(
+                        crate::ui::FileTypeIcon::from_path_buf(&resolved)
+                            .size(crate::ui::IconSize::Small),
+                    )
+                    .child(resolved.display().to_string())
+                    .into_any_element()
+            }
         };
         Some(
             gpui::deferred(
                 gpui::anchored()
                     .position(bounds.origin)
-                    .anchor(gpui::Corner::BottomLeft)
+                    .anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
@@ -2008,6 +2147,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::show_character_palette))
@@ -2022,6 +2162,12 @@ impl Render for TextInput {
                 div()
                     .id("text-input-scroll")
                     .w_full()
+                    .when_some(
+                        (!self.single_line).then_some(self.min_lines).flatten(),
+                        |this, lines| {
+                            this.min_h(ui_px(LINE_HEIGHT * lines, cx) + px(MAX_HEIGHT_PADDING))
+                        },
+                    )
                     .max_h(max_height(max_lines, line_height))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
@@ -2036,6 +2182,39 @@ impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// Finds leading `/command` and numeric `#123` tokens in `content` that do not
+/// overlap attachment chips or `@` mentions. Returns `(range, is_hash_ref)`.
+fn syntax_token_ranges(
+    content: &str,
+    chips: &[(Range<usize>, usize)],
+    mentions: &[Range<usize>],
+) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    let overlaps = |range: &Range<usize>| {
+        chips
+            .iter()
+            .any(|(c, _)| range.start < c.end && c.start < range.end)
+            || mentions
+                .iter()
+                .any(|m| range.start < m.end && m.start < range.end)
+    };
+    // Leading `/command` token on the first line.
+    if content.starts_with('/') {
+        let end = content
+            .find(char::is_whitespace)
+            .unwrap_or(content.len());
+        if end > 1 && !overlaps(&(0..end)) {
+            out.push((0..end, false));
+        }
+    }
+    for range in crate::chat::github_ref::find_hash_refs(content) {
+        if !overlaps(&range) {
+            out.push((range, true));
+        }
+    }
+    out
 }
 
 fn previous_boundary_with_atomics(text: &str, offset: usize, atomics: &[Range<usize>]) -> usize {
@@ -2145,8 +2324,8 @@ mod tests {
                 );
             }
         }
-        // As before the scale existed.
-        assert_eq!(max_height(10., px(LINE_HEIGHT)), px(238.));
+        // As before the scale existed (6 lines max for the composer).
+        assert_eq!(max_height(6., px(LINE_HEIGHT)), px(150.));
     }
 
     #[test]

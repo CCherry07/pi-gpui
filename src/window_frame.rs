@@ -95,6 +95,7 @@ pub fn decorate(content: impl IntoElement, window: &mut Window, cx: &mut App) ->
                         offset: point(px(0.), px(1.)),
                         blur_radius: SHADOW / 2.,
                         spread_radius: px(0.),
+                        inset: false,
                     }])
                 })
                 // Moves over the content must not reach the frame's edge logic.

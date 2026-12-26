@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use super::{
-    CloseSessionSearch, HubView, SearchSessions, ShownTab, Tab, ToggleSearchCase,
-    ToggleSearchRegex, ToggleSearchWord,
+    CloseSessionSearch, HubView, SearchSessions, ToggleSearchCase, ToggleSearchRegex,
+    ToggleSearchWord,
 };
 use crate::session_search::{self, Query, Results, Role};
 use crate::sessions;
@@ -74,12 +74,6 @@ impl SearchPage {
         }
     }
 
-    /// What is searched for, on the tab.
-    pub(super) fn tab_title(&self) -> Option<String> {
-        let text = self.query.text.trim();
-        (!text.is_empty()).then(|| text.to_string())
-    }
-
     /// `(session, line)` of every shown matching line, in order.
     fn hit_positions(&self) -> Vec<(usize, usize)> {
         self.results
@@ -118,25 +112,18 @@ impl HubView {
             });
         }
         self.settings_active = false;
-        self.search_tab = true;
         self.search_open = true;
         if let Some(page) = &self.search {
             let input = page.input.clone();
             input.update(cx, |input, cx| input.select_all_text(cx));
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
     }
 
     pub(super) fn close_session_search(&mut self, cx: &mut Context<Self>) {
-        self.search_tab = false;
-        self.tab_order.retain(|tab| *tab != Tab::Search);
-        // Closed from its tab while another one is on screen: the keyboard
-        // stays there.
         if std::mem::take(&mut self.search_open) {
-            let file_behind = matches!(self.shown_tab(), ShownTab::File(_));
-            self.focus_active_file = file_behind;
-            self.focus_active_chat = !file_behind;
+            self.focus_active_chat = true;
         }
         cx.notify();
     }
@@ -561,11 +548,25 @@ impl HubView {
             page.scroll_to_selected = false;
         }
 
-        let header = div()
-            .text_size(ui_px(20., cx))
-            .line_height(ui_px(28., cx))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(t!("search-title"));
+        let header = h_flex()
+            .w_full()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(ui_px(20., cx))
+                    .line_height(ui_px(28., cx))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t!("search-title")),
+            )
+            .child(
+                Button::new("search-back", t!("titlebar-back-to-session"))
+                    .icon(IconName::ArrowLeft)
+                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Subtle)
+                    .tooltip(Tooltip::with_keys(t!("titlebar-back-to-session"), "Esc"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_session_search(cx))),
+            );
 
         Some(
             v_flex()

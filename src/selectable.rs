@@ -10,18 +10,46 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AvailableSpace, Bounds, Context, CursorStyle, DispatchPhase, ElementId, Entity,
+    App, AvailableSpace, Bounds, Context, Corners, CursorStyle, DispatchPhase, ElementId, Entity,
     EventEmitter, FocusHandle, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
     Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    Point, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window,
-    fill, point, prelude::*, px, relative, size,
+    Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle, Style, Task, TextAlign,
+    TextRun, UnderlineStyle, Window, fill, point, prelude::*, px, relative, size,
 };
 
 use crate::settings::Settings;
 use crate::text_input::{TextLayout, paragraph_range_at, word_range_at};
 use crate::ui::{ActiveTheme as _, Color, LabelSize};
+
+/// Non-breaking sentinel prefix inserted at the start of an inline file-ref
+/// pill span so `shape_text` reserves space for a crisp Material file icon
+/// while staying invisible and cleanly stripped on copy and search.
+pub const INLINE_ICON_SPACER: &str = "\u{2060}\u{00A0}\u{00A0}\u{2060}";
+
+pub fn strip_inline_icon_spacers(raw: &str) -> String {
+    if !raw.contains('\u{2060}') {
+        return raw.to_string();
+    }
+    let mut cleaned = raw.replace(INLINE_ICON_SPACER, "");
+    for frag in [
+        "\u{00A0}\u{00A0}\u{2060}",
+        "\u{00A0}\u{2060}",
+        "\u{2060}\u{00A0}\u{00A0}",
+        "\u{2060}\u{00A0}",
+    ] {
+        if cleaned.contains(frag) {
+            cleaned = cleaned.replace(frag, "");
+        }
+    }
+    if cleaned.contains('\u{2060}') {
+        cleaned.retain(|ch| ch != '\u{2060}');
+    }
+    cleaned
+}
 
 /// Inline formatting for a byte range of a [`SelectableText`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +68,9 @@ pub struct SpanStyle {
     /// An `@file` mention, reported as [`SelectionEvent::OpenMention`] on a
     /// plain click. A field of its own, so no link in a message can pose as one.
     pub mention: Option<SharedString>,
+    /// Optional Material Icon Theme stem painted inside the leading
+    /// [`INLINE_ICON_SPACER`] slot of a file-ref pill.
+    pub file_icon: Option<&'static str>,
 }
 
 /// The text and hit-test geometry of one Markdown message in this frame.
@@ -120,6 +151,12 @@ pub struct TextSelection {
     anchor: usize,
     head: usize,
     dragging: bool,
+    /// Window position where the current non-empty selection completed (for
+    /// anchoring the floating selection action bar).
+    anchor_point: Option<Point<Pixels>>,
+    /// Brief "Copied" feedback state for a markdown code block copy button.
+    copied_code: Option<(SharedString, Instant)>,
+    _copied_timer: Task<()>,
     /// Receives keyboard focus on selection, so Copy reaches the owning view.
     copy_focus: FocusHandle,
     /// Relative file links resolve against this folder (the session's project).
@@ -158,6 +195,9 @@ impl TextSelection {
             anchor: 0,
             head: 0,
             dragging: false,
+            anchor_point: None,
+            copied_code: None,
+            _copied_timer: Task::ready(()),
             copy_focus,
             link_base: None,
             find: None,
@@ -225,7 +265,7 @@ impl TextSelection {
         if range.is_empty() {
             return None;
         }
-        self.text.get(range).map(str::to_string)
+        self.text.get(range).map(strip_inline_icon_spacers)
     }
 
     /// The selected text when it is on one line, to start a find with (as
@@ -278,12 +318,48 @@ impl TextSelection {
         }
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn selection_anchor_point(&self) -> Option<Point<Pixels>> {
+        (!self.dragging && !self.range().is_empty())
+            .then_some(self.anchor_point)
+            .flatten()
+    }
+
+    pub fn selection_block_key(&self) -> Option<&SharedString> {
+        self.block.as_ref()
+    }
+
+    pub fn is_code_copied(&self, key: &str) -> bool {
+        self.copied_code
+            .as_ref()
+            .is_some_and(|(k, at)| k.as_ref() == key && at.elapsed() < Duration::from_millis(1500))
+    }
+
+    pub fn mark_code_copied(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        self.copied_code = Some((key, Instant::now()));
+        cx.notify();
+        self._copied_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1600))
+                .await;
+            this.update(cx, |this, cx| {
+                this.copied_code = None;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.block.take().is_some() {
             self.group = None;
             self.text = SharedString::default();
             self.markdown_menu = None;
             self.dragging = false;
+            self.anchor_point = None;
             cx.notify();
         }
     }
@@ -323,6 +399,7 @@ impl TextSelection {
         self.anchor = start + range.start;
         self.head = start + range.end;
         self.dragging = clicks == 1;
+        self.anchor_point = None;
     }
 }
 
@@ -467,6 +544,7 @@ impl SelectableText {
         self
     }
 
+    #[allow(dead_code)]
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
@@ -478,7 +556,17 @@ impl SelectableText {
     }
 
     /// Runs, font size and line height derived from the inherited text style.
-    fn text_params(&self, window: &Window, cx: &App) -> (Vec<TextRun>, Pixels, Pixels) {
+    ///
+    /// When `suppress_inline_code` returns `true` for a `self.spans` index, that
+    /// span's run in the main layout is rendered transparent (preserving exact
+    /// line-wrapping and selection geometry) so `paint` can draw it at an
+    /// optically scaled monospace size with clean inner/outer breathing room.
+    fn text_params_with(
+        &self,
+        window: &Window,
+        cx: &App,
+        suppress_inline_code: impl Fn(usize) -> bool,
+    ) -> (Vec<TextRun>, Pixels, Pixels) {
         let mut style = window.text_style();
         let settings = Settings::get(cx);
         let code_font = settings.buffer_font_family.clone();
@@ -511,7 +599,7 @@ impl SelectableText {
         let mut runs = Vec::with_capacity(self.spans.len() * 2 + 1);
         let mut position = 0;
         let len = self.text.len();
-        for (range, span) in self.spans.iter() {
+        for (span_index, (range, span)) in self.spans.iter().enumerate() {
             let range = range.start.clamp(position, len)..range.end.clamp(position, len);
             if range.start > position {
                 runs.push(TextRun {
@@ -526,11 +614,14 @@ impl SelectableText {
                 len: range.len(),
                 ..base.clone()
             };
-            // Inline styles follow Zed's agent markdown style.
+            // Inline styles follow Option C: airy borderless links/file-refs with
+            // soft translucent underlines, and light translucent code spans.
             if let Some(color) = span.color {
                 run.color = color;
             }
-            if let Some(background) = span.background {
+            if let Some(background) = span.background
+                && !(span.mention.is_some() && span.file_icon.is_some())
+            {
                 run.background_color = Some(background);
             }
             if span.bold {
@@ -542,7 +633,16 @@ impl SelectableText {
             }
             if span.code {
                 run.font.family = code_font.clone();
-                run.background_color = Some(colors.text.opacity(0.08));
+                if span.mention.is_some() {
+                    run.color = colors.markdown.link;
+                    run.underline = Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(colors.markdown.link.opacity(0.32)),
+                        wavy: false,
+                    });
+                } else if span.color.is_none() {
+                    run.color = colors.markdown.inline_code;
+                }
             }
             if span.strike {
                 run.strikethrough = Some(StrikethroughStyle {
@@ -551,15 +651,41 @@ impl SelectableText {
                 });
             }
             if span.link.is_some() {
-                run.color = colors.text_accent;
-                run.background_color = Some(colors.text.opacity(0.025));
+                run.color = colors.markdown.link;
                 run.underline = Some(UnderlineStyle {
                     thickness: px(1.),
-                    color: Some(colors.text_accent.opacity(0.5)),
+                    color: Some(colors.markdown.link.opacity(0.32)),
                     wavy: false,
                 });
             }
-            runs.push(run);
+            if span.code && suppress_inline_code(span_index) {
+                run.color = Hsla::transparent_black();
+                run.underline = None;
+                run.strikethrough = None;
+                run.background_color = None;
+            }
+            // Keep leading `INLINE_ICON_SPACER` bytes free of underline/strike in
+            // fallback (multi-line wrapped) spans so underlines only sit under text.
+            if !suppress_inline_code(span_index)
+                && span.file_icon.is_some()
+                && self
+                    .text
+                    .get(range.clone())
+                    .is_some_and(|slice| slice.starts_with(INLINE_ICON_SPACER))
+            {
+                let spacer_len = INLINE_ICON_SPACER.len();
+                let mut spacer_run = run.clone();
+                spacer_run.len = spacer_len;
+                spacer_run.underline = None;
+                spacer_run.strikethrough = None;
+                runs.push(spacer_run);
+                if range.len() > spacer_len {
+                    run.len = range.len() - spacer_len;
+                    runs.push(run);
+                }
+            } else {
+                runs.push(run);
+            }
             position = range.end;
         }
         if position < len || runs.is_empty() {
@@ -569,6 +695,10 @@ impl SelectableText {
             });
         }
         (runs, font_size, line_height)
+    }
+
+    fn text_params(&self, window: &Window, cx: &App) -> (Vec<TextRun>, Pixels, Pixels) {
+        self.text_params_with(window, cx, |_| false)
     }
 
     /// Width of the text on one line per hard line break, with its styles.
@@ -586,8 +716,15 @@ impl SelectableText {
             .unwrap_or_default()
     }
 
-    fn shape(&self, width: Option<Pixels>, window: &mut Window, cx: &App) -> Option<TextLayout> {
-        let (runs, font_size, line_height) = self.text_params(window, cx);
+    fn shape_with(
+        &self,
+        width: Option<Pixels>,
+        window: &mut Window,
+        cx: &App,
+        suppress_inline_code: impl Fn(usize) -> bool,
+    ) -> Option<(TextLayout, Pixels)> {
+        let (runs, font_size, line_height) =
+            self.text_params_with(window, cx, suppress_inline_code);
         let lines = shape_lines(
             &self.text,
             font_size,
@@ -596,7 +733,7 @@ impl SelectableText {
             self.wrap_when_wider,
             window,
         );
-        Some(TextLayout::new(lines?, line_height))
+        Some((TextLayout::new(lines?, line_height), font_size))
     }
 }
 
@@ -628,14 +765,6 @@ fn shape_lines(
         .map(|lines| lines.into_vec())
 }
 
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// What a plain click on a span opens.
 #[derive(Clone)]
 enum ClickTarget {
@@ -643,12 +772,56 @@ enum ClickTarget {
     Mention(SharedString),
 }
 
+/// Optically scales inline monospace runs inside proportional prose so their
+/// taller x-height harmonizes with CJK/Latin body text (~88% for normal tokens,
+/// easing gently upward for very long paths so horizontal spacing stays even).
+fn scaled_code_font_size(body_font_size: Pixels, label_char_count: usize) -> Pixels {
+    let base_ratio = 0.925_f32;
+    let ratio = if label_char_count <= 22 {
+        base_ratio
+    } else {
+        let excess = (label_char_count - 22) as f32;
+        (base_ratio + (excess / (excess + 36.0)) * 0.035).min(0.96)
+    };
+    (body_font_size * ratio).max(px(10.))
+}
+
+/// A single-line inline code or file-reference span re-shaped at an optically
+/// harmonized monospace size and centered inside its reserved slot.
+struct ScaledInlineSpan {
+    range: Range<usize>,
+    label: SharedString,
+    font_size: Pixels,
+    run: TextRun,
+    normal_line: ShapedLine,
+    hover_underline: Option<UnderlineStyle>,
+    text_origin: Point<Pixels>,
+    pill_bounds: Bounds<Pixels>,
+    pill_bg: Option<Hsla>,
+    hover_pill_bg: Option<Hsla>,
+    icon: Option<(Bounds<Pixels>, Arc<RenderImage>)>,
+}
+
+/// Hover backdrop quads for clickable spans that are painted by the main layout
+/// (plain markdown links and rare multi-line wrapped code links).
+struct HoverRegion {
+    range: Range<usize>,
+    rects: Vec<Bounds<Pixels>>,
+    bg: Hsla,
+}
+
 pub struct PrepaintState {
     layout: Option<Rc<TextLayout>>,
     hitbox: Hitbox,
     selections: Vec<PaintQuad>,
-    /// Find matches, painted under the text.
+    /// Find matches and fallback multi-line code pills, painted under the text.
     marks: Vec<PaintQuad>,
+    /// Optically scaled single-line inline code & file-ref spans.
+    scaled_spans: Vec<ScaledInlineSpan>,
+    /// Hover highlight regions for non-scaled links/refs.
+    hover_regions: Vec<HoverRegion>,
+    /// Material file-type icons for fallback multi-line file-ref spans.
+    inline_icons: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
 }
 
 impl Element for SelectableText {
@@ -723,7 +896,12 @@ impl Element for SelectableText {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let wrap_width = (!self.no_wrap).then_some(bounds.size.width);
-        let layout = self.shape(wrap_width, window, cx).map(Rc::new);
+        let has_inline_code = self.spans.iter().any(|(_, span)| span.code);
+        let shaped = self.shape_with(wrap_width, window, cx, |_| has_inline_code);
+        let (mut layout, body_font_size) = match shaped {
+            Some((layout, font_size)) => (Some(Rc::new(layout)), font_size),
+            None => (None, px(14.)),
+        };
         // Dragging uses the full cell, but clicks must not follow a link below its label.
         let mut text_bounds = bounds;
         if let Some(layout) = &layout {
@@ -733,13 +911,312 @@ impl Element for SelectableText {
         let mut selections = Vec::new();
         if let (Some(layout), Some(range)) = (&layout, self.selection.read(cx).range_in(self)) {
             let range = range.start.min(self.text.len())..range.end.min(self.text.len());
-            let color = cx.theme().colors.info.opacity(0.3);
+            let color = cx.theme().colors.markdown.selection_bg;
             for rect in range_rects(&self.text, layout, range, bounds) {
                 selections.push(fill(rect, color));
             }
         }
         let mut found = Vec::new();
         let mut marks = Vec::new();
+        let mut scaled_spans = Vec::new();
+        let mut hover_regions = Vec::new();
+        let mut inline_icons = Vec::new();
+
+        if let Some(current_layout) = layout.clone() {
+            let colors = cx.theme().colors.clone();
+            let is_dark = cx.theme().is_dark();
+            let code_pill_bg = colors.markdown.inline_code_bg;
+            let link_color = colors.markdown.link;
+            let hover_link_bg = link_color.opacity(if is_dark { 0.14 } else { 0.08 });
+            let settings = Settings::get(cx);
+            let code_font = settings.buffer_font_family.clone();
+            let mut base_style = window.text_style();
+            base_style.font_family = code_font;
+            let base_code_font = base_style.font();
+
+            let mut wrapped_code_indices = Vec::new();
+
+            for (span_index, (range, span)) in self.spans.iter().enumerate() {
+                if range.is_empty() {
+                    continue;
+                }
+                let clamped = range.start.min(self.text.len())..range.end.min(self.text.len());
+                if clamped.is_empty() {
+                    continue;
+                }
+                let is_link_like = span.mention.is_some() || span.link.is_some();
+
+                if span.code {
+                    let rects = range_rects(&self.text, &current_layout, clamped.clone(), bounds);
+                    if rects.len() == 1 {
+                        let rect = rects[0];
+                        let raw_slice = &self.text[clamped.clone()];
+                        let has_icon_spacer = span.file_icon.is_some()
+                            && raw_slice.starts_with(INLINE_ICON_SPACER);
+                        let label_str = if has_icon_spacer {
+                            &raw_slice[INLINE_ICON_SPACER.len()..]
+                        } else {
+                            raw_slice
+                        };
+                        let scaled_size =
+                            scaled_code_font_size(body_font_size, label_str.chars().count());
+                        let mut font = base_code_font.clone();
+                        if span.bold {
+                            font.weight = FontWeight::BOLD;
+                        }
+                        if span.italic {
+                            font.style = FontStyle::Italic;
+                        }
+                        let text_color = if is_link_like {
+                            span.color.unwrap_or(link_color)
+                        } else if let Some(color) = span.color {
+                            color
+                        } else if span.bold {
+                            colors.text
+                        } else {
+                            colors.markdown.inline_code
+                        };
+                        let normal_underline =
+                            (is_link_like && span.background.is_none()).then(|| UnderlineStyle {
+                                thickness: px(1.),
+                                color: Some(text_color.opacity(0.32)),
+                                wavy: false,
+                            });
+                        let hover_underline = is_link_like.then(|| UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(text_color.opacity(0.78)),
+                            wavy: false,
+                        });
+                        let strikethrough = span.strike.then(|| StrikethroughStyle {
+                            thickness: px(1.),
+                            color: Some(text_color),
+                        });
+                        let label: SharedString = label_str.to_string().into();
+                        let run = TextRun {
+                            len: label.len(),
+                            font,
+                            color: text_color,
+                            background_color: None,
+                            underline: normal_underline,
+                            strikethrough,
+                        };
+                        let normal_line = window.text_system().shape_line(
+                            label.clone(),
+                            scaled_size,
+                            std::slice::from_ref(&run),
+                            None,
+                        );
+                        let icon_image = has_icon_spacer.then_some(span.file_icon).flatten().and_then(
+                            |stem| crate::ui::file_icon::render_image_for_stem(stem, is_dark, cx),
+                        );
+                        let icon_side = (scaled_size * 1.04).clamp(px(11.), px(13.5));
+                        let icon_gap = px(3.);
+                        let icon_reserve = if icon_image.is_some() {
+                            icon_side + icon_gap
+                        } else {
+                            px(0.)
+                        };
+                        let content_width = icon_reserve + normal_line.width;
+                        let content_left =
+                            rect.left() + ((rect.size.width - content_width) * 0.5).max(px(0.));
+                        let text_origin = point(content_left + icon_reserve, rect.top());
+                        let icon = icon_image.map(|image| {
+                            let icon_origin = point(
+                                content_left,
+                                rect.top() + (rect.size.height - icon_side) * 0.5,
+                            );
+                            (Bounds::new(icon_origin, size(icon_side, icon_side)), image)
+                        });
+
+                        let pad_outer_left = if clamped.start == 0
+                            || self.text[..clamped.start]
+                                .chars()
+                                .next_back()
+                                .is_some_and(char::is_whitespace)
+                        {
+                            px(2.5)
+                        } else {
+                            px(0.5)
+                        };
+                        let pad_outer_right = if clamped.end >= self.text.len()
+                            || self.text[clamped.end..]
+                                .chars()
+                                .next()
+                                .is_some_and(char::is_whitespace)
+                        {
+                            px(2.5)
+                        } else {
+                            px(0.5)
+                        };
+                        let inner_pad = if is_link_like { px(3.5) } else { px(4.) };
+                        let pill_left =
+                            (content_left - inner_pad).max(rect.left() - pad_outer_left);
+                        let pill_right = (content_left + content_width + inner_pad)
+                            .min(rect.right() + pad_outer_right);
+                        let v_inset =
+                            ((rect.size.height - scaled_size) * 0.22).clamp(px(1.), px(2.5));
+                        let pill_bounds = Bounds::from_corners(
+                            point(pill_left, rect.top() + v_inset),
+                            point(pill_right, rect.bottom() - v_inset),
+                        );
+                        let (pill_bg, hover_pill_bg) = if is_link_like {
+                            // Option C: borderless & airy by default; subtle tint on hover,
+                            // while preserving explicit resting background tints (e.g. user @file pills).
+                            (span.background, Some(hover_link_bg))
+                        } else {
+                            (Some(code_pill_bg), None)
+                        };
+                        scaled_spans.push(ScaledInlineSpan {
+                            range: range.clone(),
+                            label,
+                            font_size: scaled_size,
+                            run,
+                            normal_line,
+                            hover_underline,
+                            text_origin,
+                            pill_bounds,
+                            pill_bg,
+                            hover_pill_bg,
+                            icon,
+                        });
+                    } else {
+                        // Rare multi-line wrapped inline code span: fall back to
+                        // main layout painting so wrapping stays seamless.
+                        wrapped_code_indices.push(span_index);
+                        let v_inset = (current_layout.line_height * 0.10).min(px(2.));
+                        let pill_rects: Vec<Bounds<Pixels>> = rects
+                            .into_iter()
+                            .map(|rect| {
+                                Bounds::from_corners(
+                                    point(rect.left() - px(2.), rect.top() + v_inset),
+                                    point(rect.right() + px(2.), rect.bottom() - v_inset),
+                                )
+                            })
+                            .collect();
+                        if is_link_like {
+                            if let Some(bg) = span.background {
+                                for pill in &pill_rects {
+                                    marks.push(fill(*pill, bg).corner_radii(px(4.5)));
+                                }
+                            }
+                            hover_regions.push(HoverRegion {
+                                range: range.clone(),
+                                rects: pill_rects,
+                                bg: hover_link_bg,
+                            });
+                        } else {
+                            for pill in pill_rects {
+                                marks.push(fill(pill, code_pill_bg).corner_radii(px(4.5)));
+                            }
+                        }
+                        if let Some(stem) = span.file_icon
+                            && self
+                                .text
+                                .get(clamped.clone())
+                                .is_some_and(|slice| slice.starts_with(INLINE_ICON_SPACER))
+                        {
+                            let spacer_range =
+                                clamped.start..(clamped.start + INLINE_ICON_SPACER.len());
+                            if let Some(rect) =
+                                range_rects(&self.text, &current_layout, spacer_range, bounds)
+                                    .into_iter()
+                                    .next()
+                                && let Some(image) =
+                                    crate::ui::file_icon::render_image_for_stem(stem, is_dark, cx)
+                            {
+                                let side = (rect.size.width * 0.85)
+                                    .min(rect.size.height * 0.80)
+                                    .clamp(px(11.), px(14.));
+                                let icon_origin = point(
+                                    rect.left() + px(1.),
+                                    rect.top() + (rect.size.height - side) * 0.5,
+                                );
+                                inline_icons
+                                    .push((Bounds::new(icon_origin, size(side, side)), image));
+                            }
+                        }
+                    }
+                } else if span.link.is_some() {
+                    let rects = range_rects(&self.text, &current_layout, clamped, bounds);
+                    let v_inset = (current_layout.line_height * 0.10).min(px(2.));
+                    let pill_rects: Vec<Bounds<Pixels>> = rects
+                        .into_iter()
+                        .map(|rect| {
+                            Bounds::from_corners(
+                                point(rect.left() - px(2.), rect.top() + v_inset),
+                                point(rect.right() + px(2.), rect.bottom() - v_inset),
+                            )
+                        })
+                        .collect();
+                    if let Some(bg) = span.background {
+                        for pill in &pill_rects {
+                            marks.push(fill(*pill, bg).corner_radii(px(4.5)));
+                        }
+                    }
+                    hover_regions.push(HoverRegion {
+                        range: range.clone(),
+                        rects: pill_rects,
+                        bg: hover_link_bg,
+                    });
+                } else if span.mention.is_some() && span.file_icon.is_some() {
+                    let rects = range_rects(&self.text, &current_layout, clamped.clone(), bounds);
+                    let v_inset = (current_layout.line_height * 0.10).min(px(2.));
+                    let pill_rects: Vec<Bounds<Pixels>> = rects
+                        .into_iter()
+                        .map(|rect| {
+                            Bounds::from_corners(
+                                point(rect.left() - px(2.), rect.top() + v_inset),
+                                point(rect.right() + px(2.), rect.bottom() - v_inset),
+                            )
+                        })
+                        .collect();
+                    if let Some(bg) = span.background {
+                        for pill in &pill_rects {
+                            marks.push(fill(*pill, bg).corner_radii(px(4.5)));
+                        }
+                    }
+                    hover_regions.push(HoverRegion {
+                        range: range.clone(),
+                        rects: pill_rects,
+                        bg: hover_link_bg,
+                    });
+                    if let Some(stem) = span.file_icon
+                        && self
+                            .text
+                            .get(clamped.clone())
+                            .is_some_and(|slice| slice.starts_with(INLINE_ICON_SPACER))
+                    {
+                        let spacer_range =
+                            clamped.start..(clamped.start + INLINE_ICON_SPACER.len());
+                        if let Some(rect) =
+                            range_rects(&self.text, &current_layout, spacer_range, bounds)
+                                .into_iter()
+                                .next()
+                            && let Some(image) =
+                                crate::ui::file_icon::render_image_for_stem(stem, is_dark, cx)
+                        {
+                            let side = (rect.size.width * 0.85)
+                                .min(rect.size.height * 0.80)
+                                .clamp(px(11.), px(14.));
+                            let icon_origin = point(
+                                rect.left() + px(1.),
+                                rect.top() + (rect.size.height - side) * 0.5,
+                            );
+                            inline_icons.push((Bounds::new(icon_origin, size(side, side)), image));
+                        }
+                    }
+                }
+            }
+
+            if !wrapped_code_indices.is_empty()
+                && let Some((fallback_layout, _)) =
+                    self.shape_with(wrap_width, window, cx, |idx| {
+                        !wrapped_code_indices.contains(&idx)
+                    })
+            {
+                layout = Some(Rc::new(fallback_layout));
+            }
+        }
         if let Some(layout) = &layout
             && let Some(find) = &self.selection.read(cx).find
         {
@@ -772,6 +1249,9 @@ impl Element for SelectableText {
             hitbox,
             selections,
             marks,
+            scaled_spans,
+            hover_regions,
+            inline_icons,
         }
     }
 
@@ -803,6 +1283,17 @@ impl Element for SelectableText {
             })
             .collect();
         let has_targets = !targets.is_empty();
+        let target_range_at = {
+            let layout = layout.clone();
+            let targets = targets.clone();
+            move |position: Point<Pixels>| -> Option<Range<usize>> {
+                let offset = layout.character_at_position(position - origin)?;
+                targets
+                    .iter()
+                    .find(|(range, _)| range.contains(&offset))
+                    .map(|(range, _)| range.clone())
+            }
+        };
         let target_at = {
             let layout = layout.clone();
             move |position: Point<Pixels>| {
@@ -818,12 +1309,13 @@ impl Element for SelectableText {
             let selection = self.selection.read(cx);
             selection.dragging && !selection.range().is_empty()
         };
-        let over_target = has_targets
-            && !selecting
-            && prepaint.hitbox.is_hovered(window)
-            && target_at(window.mouse_position()).is_some();
+        let hovered_range = if has_targets && !selecting && prepaint.hitbox.is_hovered(window) {
+            target_range_at(window.mouse_position())
+        } else {
+            None
+        };
         window.set_cursor_style(
-            if over_target {
+            if hovered_range.is_some() {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam
@@ -840,6 +1332,24 @@ impl Element for SelectableText {
         }
         for mark in prepaint.marks.drain(..) {
             window.paint_quad(mark);
+        }
+        for region in prepaint.hover_regions.drain(..) {
+            if hovered_range.as_ref() == Some(&region.range) {
+                for rect in region.rects {
+                    window.paint_quad(fill(rect, region.bg).corner_radii(px(4.5)));
+                }
+            }
+        }
+        for span in &prepaint.scaled_spans {
+            let is_hovered = hovered_range.as_ref() == Some(&span.range);
+            let bg = if is_hovered {
+                span.hover_pill_bg.or(span.pill_bg)
+            } else {
+                span.pill_bg
+            };
+            if let Some(bg) = bg {
+                window.paint_quad(fill(span.pill_bounds, bg).corner_radii(px(4.5)));
+            }
         }
         for (line, top) in layout.lines.iter().zip(&layout.line_tops) {
             if !self.spans.is_empty() {
@@ -863,6 +1373,58 @@ impl Element for SelectableText {
             ) {
                 eprintln!("pi-gpui: failed to paint text: {error}");
             }
+        }
+
+        for span in prepaint.scaled_spans.drain(..) {
+            let is_hovered = hovered_range.as_ref() == Some(&span.range);
+            if is_hovered && let Some(hover_ul) = span.hover_underline {
+                let mut hover_run = span.run;
+                hover_run.underline = Some(hover_ul);
+                let hover_line = window.text_system().shape_line(
+                    span.label,
+                    span.font_size,
+                    std::slice::from_ref(&hover_run),
+                    None,
+                );
+                let _ = hover_line.paint(
+                    span.text_origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            } else {
+                let _ = span.normal_line.paint(
+                    span.text_origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            if let Some((icon_bounds, image)) = span.icon {
+                let _ = window.paint_image(
+                    icon_bounds,
+                    icon_bounds,
+                    Corners::all(px(0.)),
+                    image,
+                    0,
+                    false,
+                );
+            }
+        }
+
+        for (icon_bounds, image) in prepaint.inline_icons.drain(..) {
+            let _ = window.paint_image(
+                icon_bounds,
+                icon_bounds,
+                Corners::all(px(0.)),
+                image,
+                0,
+                false,
+            );
         }
 
         // Over the text, so code backgrounds do not hide it.
@@ -893,10 +1455,13 @@ impl Element for SelectableText {
                             offset,
                             event.click_count,
                         );
+                        if event.click_count >= 2 && !selection.range().is_empty() {
+                            selection.anchor_point = Some(event.position);
+                        }
                         cx.notify();
                         selection.copy_focus.clone()
                     });
-                    window.focus(&focus);
+                    window.focus(&focus, cx);
                 } else {
                     // A click elsewhere ends this block's selection. If the click
                     // started a selection in another block, that block owns it now.
@@ -948,13 +1513,17 @@ impl Element for SelectableText {
             window.on_mouse_event({
                 let hitbox = prepaint.hitbox.clone();
                 let selection = selection.clone();
-                let target_at = target_at.clone();
+                let target_range_at = target_range_at.clone();
                 move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble || event.pressed_button.is_some() {
                         return;
                     }
-                    let over = hitbox.is_hovered(window) && target_at(event.position).is_some();
-                    if over != over_target {
+                    let next_hovered = if hitbox.is_hovered(window) {
+                        target_range_at(event.position)
+                    } else {
+                        None
+                    };
+                    if next_hovered != hovered_range {
                         selection.update(cx, |_, cx| cx.notify());
                     }
                 }
@@ -965,11 +1534,15 @@ impl Element for SelectableText {
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                 return;
             }
-            let clicked = selection.update(cx, |selection, _| {
+            let clicked = selection.update(cx, |selection, cx| {
                 let owned = selection.block.as_ref() == Some(&key);
                 let clicked = owned && selection.dragging && selection.range().is_empty();
                 if owned {
                     selection.dragging = false;
+                    if !selection.range().is_empty() {
+                        selection.anchor_point = Some(event.position);
+                        cx.notify();
+                    }
                 }
                 clicked
             });
@@ -1059,14 +1632,28 @@ pub fn find_matches(text: &str, needle: &[char]) -> Vec<Range<usize>> {
         return matches;
     }
     let mut from = 0;
+    let mut spacer_end = 0;
     for (start, _) in text.char_indices() {
-        if start < from {
+        if start < from || start < spacer_end {
+            continue;
+        }
+        if text[start..].starts_with(INLINE_ICON_SPACER) {
+            spacer_end = start + INLINE_ICON_SPACER.len();
             continue;
         }
         let mut wanted = needle.iter();
         let mut end = None;
-        'chars: for (offset, char) in text[start..].char_indices() {
-            for lower in char.to_lowercase() {
+        let mut cursor = start;
+        'chars: while cursor < text.len() {
+            if text[cursor..].starts_with(INLINE_ICON_SPACER) {
+                cursor += INLINE_ICON_SPACER.len();
+                continue;
+            }
+            let Some(ch) = text[cursor..].chars().next() else {
+                break;
+            };
+            let next_cursor = cursor + ch.len_utf8();
+            for lower in ch.to_lowercase() {
                 match wanted.next() {
                     Some(&want) if want == lower => {}
                     Some(_) => break 'chars,
@@ -1074,9 +1661,10 @@ pub fn find_matches(text: &str, needle: &[char]) -> Vec<Range<usize>> {
                 }
             }
             if wanted.len() == 0 {
-                end = Some(start + offset + char.len_utf8());
+                end = Some(next_cursor);
                 break;
             }
+            cursor = next_cursor;
         }
         if let Some(end) = end {
             matches.push(start..end);
@@ -1335,5 +1923,56 @@ mod tests {
         assert_eq!(resolve_file_link("docs/missing.pdf", Some(&root)), None);
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn strips_full_and_partial_inline_icon_spacers() {
+        let sample = format!("Open {INLINE_ICON_SPACER}src/chat.rs and {INLINE_ICON_SPACER}Cargo.toml");
+        assert_eq!(
+            strip_inline_icon_spacers(&sample),
+            "Open src/chat.rs and Cargo.toml"
+        );
+        // Partial drag starting inside spacer bytes
+        let start_mid = &sample[5 + "\u{2060}".len()..];
+        assert_eq!(
+            strip_inline_icon_spacers(start_mid),
+            "src/chat.rs and Cargo.toml"
+        );
+        let start_second_nbsp = &sample[5 + "\u{2060}\u{00A0}".len()..];
+        assert_eq!(
+            strip_inline_icon_spacers(start_second_nbsp),
+            "src/chat.rs and Cargo.toml"
+        );
+        // Partial drag ending inside spacer bytes before second filename
+        let cut = sample.rfind("Cargo.toml").unwrap() - "\u{00A0}\u{2060}".len();
+        assert_eq!(
+            strip_inline_icon_spacers(&sample[..cut]),
+            "Open src/chat.rs and "
+        );
+        // Normal NBSP outside a spacer stays intact
+        assert_eq!(strip_inline_icon_spacers("100\u{00A0}ms"), "100\u{00A0}ms");
+    }
+
+    #[test]
+    fn find_matches_skips_inline_icon_spacer_across_phrase() {
+        let text = format!("Edit {INLINE_ICON_SPACER}src/chat.rs now");
+        let needle: Vec<char> = "edit src/chat.rs".chars().collect();
+        let matches = find_matches(&text, &needle);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            strip_inline_icon_spacers(&text[matches[0].clone()]),
+            "Edit src/chat.rs"
+        );
+    }
+
+    #[test]
+    fn scaled_inline_code_harmonizes_short_tokens_and_eases_long_paths() {
+        let body = px(14.);
+        let short = scaled_code_font_size(body, "legacy/pi".chars().count());
+        let medium = scaled_code_font_size(body, "src/ui/theme.rs:42".chars().count());
+        let long = scaled_code_font_size(body, 60);
+        assert_eq!(short, medium);
+        assert!(short < body);
+        assert!(long > short && long < body);
     }
 }

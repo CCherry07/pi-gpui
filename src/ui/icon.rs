@@ -4,6 +4,7 @@ use std::time::Duration;
 use gpui::{
     App, AssetSource, Pixels, SharedString, Transformation, Window, percentage, prelude::*, svg,
 };
+use gpui_icons::{LucideAssetSource, LucideIcon};
 
 use super::animation::phase;
 use super::theme::Color;
@@ -11,82 +12,116 @@ use crate::settings::Settings;
 
 const SPINNER_PERIOD: Duration = Duration::from_millis(900);
 
-macro_rules! icons {
-    ($($variant:ident => $file:literal),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum IconName { $($variant),* }
-
-        impl IconName {
-            pub fn path(self) -> &'static str {
-                match self { $(IconName::$variant => concat!("icons/", $file, ".svg")),* }
-            }
-        }
-
-        /// Icons are compiled into the binary; there is nothing to install next to it.
-        pub struct Assets;
-
-        impl AssetSource for Assets {
-            fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-                Ok(match path {
-                    $(concat!("icons/", $file, ".svg") => Some(Cow::Borrowed(
-                        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/", $file, ".svg")).as_slice(),
-                    )),)*
-                    _ => None,
-                })
-            }
-
-            fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
-                Ok(vec![$(SharedString::from(concat!("icons/", $file, ".svg"))),*])
-            }
-        }
-    };
-}
-
-icons! {
-    ArrowDown => "arrow_down",
-    ArrowUp => "arrow_up",
-    Archive => "archive",
-    Check => "check",
-    ChevronDown => "chevron_down",
-    ChevronRight => "chevron_right",
-    Close => "close",
-    CloseAll => "close_all",
-    Compact => "compact",
-    Copy => "copy",
-    Dash => "dash",
-    Diff => "diff",
-    Ellipsis => "ellipsis",
-    Eye => "eye",
-    EyeOff => "eye_off",
-    File => "file",
-    Folder => "folder",
-    Fork => "fork",
-    Rewind => "rewind",
-    FolderOpen => "folder_open",
-    Info => "info",
-    LoadCircle => "load_circle",
-    Maximize => "maximize",
-    ListTree => "list_tree",
-    Message => "message",
-    Microphone => "microphone",
-    PanelLeft => "panel_left",
-    PanelRight => "panel_right",
-    Pencil => "pencil",
-    Plus => "plus",
-    Refresh => "refresh",
-    Restore => "restore",
-    Search => "search",
-    Server => "server",
-    Settings => "settings",
-    Sparkle => "sparkle",
-    Stop => "stop",
-    Terminal => "terminal",
-    Tool => "tool",
-    Trash => "trash",
-    Warning => "warning",
+/// Every icon in `pi-code` maps directly onto `gpui-icons`'s embedded Lucide
+/// 1.89.0 set so strokes, caps, and proportions match `gpuicn` everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconName {
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    Archive,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    Close,
+    CloseAll,
+    Compact,
+    Copy,
+    Dash,
+    Diff,
+    Ellipsis,
+    Eye,
+    EyeOff,
+    File,
+    Folder,
+    Fork,
+    Rewind,
+    FolderOpen,
+    Info,
+    Lightbulb,
+    LoadCircle,
+    Maximize,
+    ListTree,
+    Message,
+    Microphone,
+    PanelLeft,
+    PanelRight,
+    Pause,
+    Pencil,
+    Play,
+    Plus,
+    Refresh,
+    Restore,
+    Search,
+    Server,
+    Settings,
+    Sparkle,
+    Stop,
+    Terminal,
+    Thought,
+    Tool,
+    Trash,
+    Warning,
 }
 
 impl IconName {
+    pub const fn lucide(self) -> LucideIcon {
+        match self {
+            IconName::ArrowDown => LucideIcon::ArrowDown,
+            IconName::ArrowLeft => LucideIcon::ArrowLeft,
+            IconName::ArrowRight => LucideIcon::ArrowRight,
+            IconName::ArrowUp => LucideIcon::ArrowUp,
+            IconName::Archive => LucideIcon::Archive,
+            IconName::Check => LucideIcon::Check,
+            IconName::ChevronDown => LucideIcon::ChevronDown,
+            IconName::ChevronRight => LucideIcon::ChevronRight,
+            IconName::Close => LucideIcon::X,
+            IconName::CloseAll => LucideIcon::ListX,
+            IconName::Compact => LucideIcon::FoldVertical,
+            IconName::Copy => LucideIcon::Copy,
+            IconName::Dash => LucideIcon::Minus,
+            IconName::Diff => LucideIcon::FileDiff,
+            IconName::Ellipsis => LucideIcon::Ellipsis,
+            IconName::Eye => LucideIcon::Eye,
+            IconName::EyeOff => LucideIcon::EyeOff,
+            IconName::File => LucideIcon::File,
+            IconName::Folder => LucideIcon::Folder,
+            IconName::Fork => LucideIcon::GitFork,
+            IconName::Rewind => LucideIcon::Undo2,
+            IconName::FolderOpen => LucideIcon::FolderOpen,
+            IconName::Info => LucideIcon::Info,
+            IconName::Lightbulb => LucideIcon::Lightbulb,
+            IconName::LoadCircle => LucideIcon::LoaderCircle,
+            IconName::Maximize => LucideIcon::Maximize2,
+            IconName::ListTree => LucideIcon::ListTree,
+            IconName::Message => LucideIcon::MessageSquare,
+            IconName::Microphone => LucideIcon::Mic,
+            IconName::PanelLeft => LucideIcon::PanelLeft,
+            IconName::PanelRight => LucideIcon::PanelRight,
+            IconName::Pause => LucideIcon::Pause,
+            IconName::Pencil => LucideIcon::Pencil,
+            IconName::Play => LucideIcon::Play,
+            IconName::Plus => LucideIcon::Plus,
+            IconName::Refresh => LucideIcon::RefreshCw,
+            IconName::Restore => LucideIcon::RotateCcw,
+            IconName::Search => LucideIcon::Search,
+            IconName::Server => LucideIcon::Server,
+            IconName::Settings => LucideIcon::Settings,
+            IconName::Sparkle => LucideIcon::Sparkles,
+            IconName::Stop => LucideIcon::Square,
+            IconName::Terminal => LucideIcon::Terminal,
+            IconName::Thought => LucideIcon::Cpu,
+            IconName::Tool => LucideIcon::Wrench,
+            IconName::Trash => LucideIcon::Trash2,
+            IconName::Warning => LucideIcon::TriangleAlert,
+        }
+    }
+
+    pub const fn path(self) -> &'static str {
+        self.lucide().asset_path()
+    }
+
     /// Names plugins may use in their manifests (see docs/PLUGINS.md).
     pub fn from_plugin_name(name: &str) -> Option<Self> {
         Some(match name {
@@ -103,6 +138,19 @@ impl IconName {
             "warning" => IconName::Warning,
             _ => return None,
         })
+    }
+}
+
+/// Embedded Lucide SVG asset source shared with `gpuicn`.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        LucideAssetSource.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        LucideAssetSource.list(path)
     }
 }
 

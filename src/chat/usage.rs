@@ -18,6 +18,60 @@ use serde_json::Value;
 pub(super) const STATUS_KEY: &str = "pi-gpui:usage";
 const DEFAULT_RESERVE_TOKENS: u64 = 16_384;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContextBudgetCategory {
+    pub key: String,
+    pub tokens: u64,
+}
+
+impl ContextBudgetCategory {
+    pub fn label(&self) -> String {
+        match self.key.as_str() {
+            "systemPrompt" => t!("chat-budget-system-prompt"),
+            "systemTools" => t!("chat-budget-system-tools"),
+            "mcpTools" => t!("chat-budget-mcp-tools"),
+            "skills" => t!("chat-budget-skills"),
+            "memoryFiles" => t!("chat-budget-memory-files"),
+            "messages" => t!("chat-budget-messages"),
+            other => other.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ContextBudget {
+    pub estimated_tokens: u64,
+    pub reserve_tokens: u64,
+    pub free_tokens: Option<u64>,
+    pub categories: Vec<ContextBudgetCategory>,
+}
+
+impl ContextBudget {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let request = object.get("request")?;
+        let categories = request["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let key = entry["category"].as_str()?.to_string();
+                let tokens = entry["tokens"].as_u64().unwrap_or_default();
+                (tokens > 0).then_some(ContextBudgetCategory { key, tokens })
+            })
+            .collect::<Vec<_>>();
+        Some(Self {
+            estimated_tokens: request["estimatedTokens"].as_u64().unwrap_or_default(),
+            reserve_tokens: object
+                .get("reserveTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            free_tokens: object.get("freeTokens").and_then(Value::as_u64),
+            categories,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Stats {
     /// `None` right after a compaction, until the model answers again.
@@ -28,6 +82,8 @@ pub(super) struct Stats {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cost: f64,
+    /// Detailed context budget breakdown exposed by `pi-rs`.
+    pub context_budget: Option<ContextBudget>,
 }
 
 impl Stats {
@@ -41,6 +97,7 @@ impl Stats {
             cache_read: tokens("cacheRead"),
             cache_write: tokens("cacheWrite"),
             cost: data["cost"].as_f64().unwrap_or_default(),
+            context_budget: ContextBudget::from_value(&data["contextBudget"]),
         }
     }
 
@@ -216,10 +273,31 @@ mod tests {
         let stats = Stats::from_session_stats(&json!({
             "tokens": { "input": 509_000, "output": 493_000, "cacheRead": 155_000_000, "cacheWrite": 7_900_000 },
             "cost": 12.5,
-            "contextUsage": { "tokens": 328_000, "contextWindow": 1_000_000, "percent": 32.8 }
+            "contextUsage": { "tokens": 328_000, "contextWindow": 1_000_000, "percent": 32.8 },
+            "contextBudget": {
+                "request": {
+                    "model": "claude-sonnet",
+                    "estimatedTokens": 12_400,
+                    "categories": [
+                        { "category": "systemPrompt", "tokens": 2_400, "items": [] },
+                        { "category": "systemTools", "tokens": 4_000, "items": [] },
+                        { "category": "messages", "tokens": 6_000, "items": [] }
+                    ],
+                    "undeclaredMcpTools": []
+                },
+                "contextWindow": 1_000_000,
+                "reserveTokens": 16_384,
+                "freeTokens": 971_216
+            }
         }));
         assert_eq!(stats.context_fraction(), Some(0.328));
         assert_eq!(stats.cache_read, 155_000_000);
+        let budget = stats.context_budget.expect("contextBudget parsed");
+        assert_eq!(budget.estimated_tokens, 12_400);
+        assert_eq!(budget.reserve_tokens, 16_384);
+        assert_eq!(budget.free_tokens, Some(971_216));
+        assert_eq!(budget.categories.len(), 3);
+        assert_eq!(budget.categories[0].key, "systemPrompt");
 
         let extra = Extra::parse(
             &json!({

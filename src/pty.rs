@@ -34,13 +34,57 @@ pub type KeepAlive = ();
 pub type KeepAlive = windows_impl::Console;
 
 pub fn spawn(program: &Path, args: &[OsString], env: &[(&str, OsString)]) -> std::io::Result<Pty> {
+    spawn_in(program, args, env, None, ROWS, COLUMNS)
+}
+
+/// Spawns an interactive program in a pseudo-terminal with explicit working
+/// directory and initial terminal dimensions.
+pub fn spawn_in(
+    program: &Path,
+    args: &[OsString],
+    env: &[(&str, OsString)],
+    cwd: Option<&Path>,
+    rows: u16,
+    cols: u16,
+) -> std::io::Result<Pty> {
     #[cfg(unix)]
     {
-        unix::spawn(program, args, env)
+        unix::spawn(program, args, env, cwd, rows, cols)
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = (cwd, rows, cols);
         windows_impl::spawn(program, args, env)
+    }
+}
+
+/// Updates a kernel PTY master's window dimensions and triggers `SIGWINCH`.
+pub fn resize_fd(file: &File, rows: u16, cols: u16) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        let size = libc::winsize {
+            ws_row: rows.max(4),
+            ws_col: cols.max(20),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCSWINSZ updates the pty master's window dimensions.
+        unsafe {
+            libc::ioctl(file.as_raw_fd(), libc::TIOCSWINSZ as _, &size);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, rows, cols);
+    }
+}
+
+impl Pty {
+    /// Updates the kernel PTY window size so full-screen programs reflow.
+    #[allow(dead_code)]
+    pub fn resize(&self, rows: u16, cols: u16) {
+        resize_fd(&self.input, rows, cols);
     }
 }
 
@@ -87,16 +131,22 @@ mod unix {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    use super::{COLUMNS, Child, Pty, ROWS};
+    use super::{Child, Pty};
 
     pub fn spawn(
         program: &Path,
         args: &[OsString],
         env: &[(&str, OsString)],
+        cwd: Option<&Path>,
+        rows: u16,
+        cols: u16,
     ) -> std::io::Result<Pty> {
-        let (master, slave) = open_pty()?;
+        let (master, slave) = open_pty(rows, cols)?;
         let mut command = Command::new(program);
         command.args(args);
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
         for (key, value) in env {
             command.env(*key, value);
         }
@@ -130,13 +180,13 @@ mod unix {
         })
     }
 
-    /// A pseudo-terminal of `COLUMNS` by `ROWS`.
-    fn open_pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    /// A pseudo-terminal of `cols` by `rows`.
+    fn open_pty(rows: u16, cols: u16) -> std::io::Result<(OwnedFd, OwnedFd)> {
         let mut master = -1;
         let mut slave = -1;
         let size = libc::winsize {
-            ws_row: ROWS,
-            ws_col: COLUMNS,
+            ws_row: rows.max(4),
+            ws_col: cols.max(20),
             ws_xpixel: 0,
             ws_ypixel: 0,
         };

@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn diff_lines_get_colors_and_plain_shell_output_does_not() {
-        let colors = crate::ui::Theme::ayu_dark().colors;
+        let colors = crate::ui::Theme::dark_default().colors;
         let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n context\n";
         assert!(is_diff_language(Some("diff")));
         assert!(is_diff_language(Some("PATCH")));

@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 
 pub use pi_gpui_host::sessions::{
-    SessionSummary, home_directory, message_text, one_line, same_directory, split_skill_blocks,
-    trim_line, typed_text,
+    SessionSummary, home_directory, is_session_header, message_text, one_line, same_directory,
+    split_skill_blocks, trim_line, typed_text,
 };
 
 use crate::pi::Launch;
@@ -218,36 +218,36 @@ pub fn home_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// The app's own files (settings, projects, plugins): `~/Library/Application
-/// Support/pi-gpui` on macOS, `$XDG_CONFIG_HOME/pi-gpui` (`~/.config/pi-gpui`)
+/// Support/pi-code` on macOS, `$XDG_CONFIG_HOME/pi-code` (`~/.config/pi-code`)
 /// elsewhere.
 pub fn app_data_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return Some(home_directory()?.join("Library/Application Support/pi-gpui"));
+        return Some(home_directory()?.join("Library/Application Support/pi-code"));
     }
     if cfg!(target_os = "windows") {
         return std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("pi-gpui"))
-            .or_else(|| Some(home_directory()?.join("AppData/Roaming/pi-gpui")));
+            .map(|path| path.join("pi-code"))
+            .or_else(|| Some(home_directory()?.join("AppData/Roaming/pi-code")));
     }
-    Some(xdg_directory("XDG_CONFIG_HOME", ".config")?.join("pi-gpui"))
+    Some(xdg_directory("XDG_CONFIG_HOME", ".config")?.join("pi-code"))
 }
 
-/// Downloads that can be thrown away: `~/Library/Caches/pi-gpui` on macOS,
-/// `$XDG_CACHE_HOME/pi-gpui` (`~/.cache/pi-gpui`) elsewhere.
+/// Downloads that can be thrown away: `~/Library/Caches/pi-code` on macOS,
+/// `$XDG_CACHE_HOME/pi-code` (`~/.cache/pi-code`) elsewhere.
 pub fn app_cache_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return Some(home_directory()?.join("Library/Caches/pi-gpui"));
+        return Some(home_directory()?.join("Library/Caches/pi-code"));
     }
     if cfg!(target_os = "windows") {
         return std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("pi-gpui/cache"))
-            .or_else(|| Some(home_directory()?.join("AppData/Local/pi-gpui/cache")));
+            .map(|path| path.join("pi-code/cache"))
+            .or_else(|| Some(home_directory()?.join("AppData/Local/pi-code/cache")));
     }
-    Some(xdg_directory("XDG_CACHE_HOME", ".cache")?.join("pi-gpui"))
+    Some(xdg_directory("XDG_CACHE_HOME", ".cache")?.join("pi-code"))
 }
 
 /// An XDG base directory; relative values are ignored, as the spec says.

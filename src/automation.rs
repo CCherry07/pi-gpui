@@ -20,16 +20,13 @@
 //!                              the path for full resolution)
 //! ```
 
-// `objc` 0.2 macros probe a `cargo-clippy` feature that modern rustc flags.
-#![allow(unexpected_cfgs)]
-
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, App, AsyncApp, Keystroke, Modifiers, Window};
-use objc::runtime::Object;
-use objc::{class, msg_send, sel, sel_impl};
+use objc2::runtime::{AnyObject, Bool};
+use objc2::{Encode, Encoding, class, msg_send};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -83,7 +80,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(
     match name {
         "key" => {
             for keys in rest.split_whitespace() {
-                let keystroke = Keystroke::parse(keys).map_err(|error| error.to_string())?;
+                let keystroke =
+                    crate::keys::parse_keystroke(keys).map_err(|error| error.to_string())?;
                 dispatch_key(window, keystroke, cx).await?;
             }
         }
@@ -93,7 +91,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(
                 Modifiers::default()
             } else {
                 // "cmd-shift" parses as the modifiers of a keystroke "cmd-shift-a".
-                Keystroke::parse(&format!("{rest}-a"))
+                crate::keys::parse_keystroke(&format!("{rest}-a"))
                     .map_err(|error| error.to_string())?
                     .modifiers
             };
@@ -253,7 +251,7 @@ fn parse_point(text: &str) -> Result<(f64, f64), String> {
 /// gpui's NSView of the window, the window's number and its height in points.
 #[derive(Clone, Copy)]
 struct NativeWindow {
-    view: *mut Object,
+    view: *mut AnyObject,
     number: u32,
     height: f64,
 }
@@ -268,9 +266,15 @@ enum MouseEvent {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct NSPoint {
     x: f64,
     y: f64,
+}
+
+// SAFETY: `NSPoint` matches AppKit's `CGPoint` / `NSPoint` layout (`{CGPoint=dd}`).
+unsafe impl Encode for NSPoint {
+    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
 }
 
 /// Hands gpui's view a mouse event at (`x`, `y`) from the window's top left
@@ -291,19 +295,21 @@ unsafe fn send_mouse(target: NativeWindow, event: MouseEvent, x: f64, y: f64) {
         y: target.height - y,
     };
     unsafe {
-        let process: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
+        let process: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
         let timestamp: f64 = msg_send![process, systemUptime];
-        let nil: *mut Object = std::ptr::null_mut();
-        let native: *mut Object = msg_send![class!(NSEvent),
-            mouseEventWithType: kind
-            location: location
-            modifierFlags: 0usize
-            timestamp: timestamp
-            windowNumber: target.number as isize
-            context: nil
-            eventNumber: 0isize
-            clickCount: clicks
-            pressure: 1.0f32];
+        let nil: *mut AnyObject = std::ptr::null_mut();
+        let native: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: kind,
+            location: location,
+            modifierFlags: 0usize,
+            timestamp: timestamp,
+            windowNumber: target.number as isize,
+            context: nil,
+            eventNumber: 0isize,
+            clickCount: clicks,
+            pressure: 1.0f32
+        ];
         if native.is_null() {
             return;
         }
@@ -330,22 +336,24 @@ unsafe fn send_modifiers(target: NativeWindow, modifiers: Modifiers) {
     .filter(|(held, _)| *held)
     .fold(0usize, |flags, (_, flag)| flags | flag);
     unsafe {
-        let process: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
+        let process: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
         let timestamp: f64 = msg_send![process, systemUptime];
-        let nil: *mut Object = std::ptr::null_mut();
-        let empty: *mut Object = msg_send![class!(NSString), string];
+        let nil: *mut AnyObject = std::ptr::null_mut();
+        let empty: *mut AnyObject = msg_send![class!(NSString), string];
         // NSEventTypeFlagsChanged.
-        let native: *mut Object = msg_send![class!(NSEvent),
-            keyEventWithType: 12usize
-            location: NSPoint { x: 0., y: 0. }
-            modifierFlags: flags
-            timestamp: timestamp
-            windowNumber: target.number as isize
-            context: nil
-            characters: empty
-            charactersIgnoringModifiers: empty
-            isARepeat: false
-            keyCode: 55u16];
+        let native: *mut AnyObject = msg_send![
+            class!(NSEvent),
+            keyEventWithType: 12usize,
+            location: NSPoint { x: 0., y: 0. },
+            modifierFlags: flags,
+            timestamp: timestamp,
+            windowNumber: target.number as isize,
+            context: nil,
+            characters: empty,
+            charactersIgnoringModifiers: empty,
+            isARepeat: Bool::NO,
+            keyCode: 55u16
+        ];
         if !native.is_null() {
             let _: () = msg_send![target.view, flagsChanged: native];
         }
@@ -380,7 +388,7 @@ unsafe fn send_scroll(target: NativeWindow, x: f64, y: f64, dx: f64, dy: f64) {
                 y: screen.height - (target.height - y),
             },
         );
-        let native: *mut Object = msg_send![class!(NSEvent), eventWithCGEvent: event];
+        let native: *mut AnyObject = msg_send![class!(NSEvent), eventWithCGEvent: event];
         if !native.is_null() {
             let _: () = msg_send![target.view, scrollWheel: native];
         }
@@ -393,10 +401,10 @@ fn native_window(window: &Window) -> Option<NativeWindow> {
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         return None;
     };
-    let view = appkit.ns_view.as_ptr() as *mut Object;
+    let view = appkit.ns_view.as_ptr() as *mut AnyObject;
     // SAFETY: `view` is gpui's live NSView for this window, on the main thread.
     unsafe {
-        let ns_window: *mut Object = msg_send![view, window];
+        let ns_window: *mut AnyObject = msg_send![view, window];
         if ns_window.is_null() {
             return None;
         }
@@ -455,7 +463,7 @@ const BITMAP_FILE_TYPE_PNG: usize = 4;
 /// display link then).
 unsafe fn draw(target: NativeWindow) {
     unsafe {
-        let layer: *mut Object = msg_send![target.view, layer];
+        let layer: *mut AnyObject = msg_send![target.view, layer];
         let _: () = msg_send![target.view, displayLayer: layer];
     }
 }
@@ -483,12 +491,15 @@ unsafe fn capture(target: NativeWindow, path: &Path, full_resolution: bool) -> R
         if image.is_null() {
             return Err("the window could not be captured".into());
         }
-        let bitmap: *mut Object = msg_send![class!(NSBitmapImageRep), alloc];
-        let bitmap: *mut Object = msg_send![bitmap, initWithCGImage: image];
+        let bitmap: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+        let bitmap: *mut AnyObject = msg_send![bitmap, initWithCGImage: image];
         CGImageRelease(image);
-        let properties: *mut Object = msg_send![class!(NSDictionary), dictionary];
-        let data: *mut Object =
-            msg_send![bitmap, representationUsingType: BITMAP_FILE_TYPE_PNG properties: properties];
+        let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+        let data: *mut AnyObject = msg_send![
+            bitmap,
+            representationUsingType: BITMAP_FILE_TYPE_PNG,
+            properties: properties
+        ];
         let written = if data.is_null() {
             Err("the picture could not be encoded".to_string())
         } else {

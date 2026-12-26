@@ -33,6 +33,23 @@ impl Source {
             Source::Skill => t!("slash-source-skill"),
         }
     }
+
+    /// Canonical display section order (`Commands` -> `Prompt Templates` -> `Skills`).
+    pub(super) fn group_order(self) -> u8 {
+        match self {
+            Source::App | Source::Extension => 0,
+            Source::Prompt => 1,
+            Source::Skill => 2,
+        }
+    }
+
+    pub(super) fn group_title(self) -> String {
+        match self {
+            Source::App | Source::Extension => t!("slash-group-commands"),
+            Source::Prompt => t!("slash-group-prompts"),
+            Source::Skill => t!("slash-group-skills"),
+        }
+    }
 }
 
 /// What a command takes after its name, as the menu hints it.
@@ -198,7 +215,7 @@ pub(super) fn matching_at(commands: &[SlashCommand], start: usize, query: &str) 
 /// their `skill:` prefix.
 pub(super) fn matching(commands: &[SlashCommand], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
-    let mut ranked: Vec<(u8, usize)> = commands
+    let mut ranked: Vec<(u8, u8, usize)> = commands
         .iter()
         .enumerate()
         .filter_map(|(index, command)| {
@@ -213,11 +230,15 @@ pub(super) fn matching(commands: &[SlashCommand], query: &str) -> Vec<usize> {
             } else {
                 return None;
             };
-            Some((rank, index))
+            Some((command.source.group_order(), rank, index))
         })
         .collect();
-    ranked.sort_by_key(|(rank, index)| (*rank, *index));
-    ranked.into_iter().map(|(_, index)| index).collect()
+    if query.is_empty() {
+        ranked.sort_by_key(|(group, rank, index)| (*group, *rank, *index));
+    } else {
+        ranked.sort_by_key(|(group, rank, index)| (*rank, *group, *index));
+    }
+    ranked.into_iter().map(|(_, _, index)| index).collect()
 }
 
 /// Skills named in `message` as `/skill:name`, in order and each once.

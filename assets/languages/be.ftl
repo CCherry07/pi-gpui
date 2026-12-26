@@ -317,6 +317,17 @@ chat-earlier-lines = { $count ->
 # How fast an answer was written: "48 tok/s", "1.2k tokens in 25.7 s".
 chat-speed-rate = { $rate } ток/с
 chat-speed-detail = { $tokens } токенаў за { $seconds } с
+chat-usage-card-title = Выкарыстанне
+chat-usage-card-input = Уваходныя токены
+chat-usage-card-output = Выхадныя токены
+chat-usage-card-cache-read = Чытанне з кэша
+chat-usage-card-cache-hit = Трапленні ў кэш
+chat-usage-card-total = Усяго токенаў
+chat-usage-card-ttft = Час да першага токена
+chat-usage-card-duration = Агульны час
+chat-usage-card-tps = Токенаў/с
+chat-usage-card-ms = { $ms } мс
+chat-usage-card-seconds = { $seconds } с
 chat-copy-code = Скапіраваць код
 chat-copy-as-markdown = Скапіраваць як Markdown
 chat-copy-message = Скапіраваць паведамленне

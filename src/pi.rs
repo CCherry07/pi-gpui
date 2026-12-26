@@ -7,6 +7,8 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(not(target_os = "windows"))]
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::RwLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,12 +21,28 @@ use crate::jsonl::{JsonlMessage, JsonlProcess};
 use crate::{machine, place, remote_path};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(target_os = "windows"))]
+const SHELL_PATH_CACHE_TTL: Duration = Duration::from_secs(2);
+#[cfg(not(target_os = "windows"))]
+const SHELL_PATH_MARKER: &str = "__PI_CODE_PATH__=";
 
 /// Where `node` lives when it is not next to pi (mise, fnm, or pi's own
 /// installer with the user's node), by pi executable: each setup can run
 /// another pi. Looking it up can need a login shell, so `check_installation`
 /// does that in the background and spawning pi only reads the answer.
-static NODE_DIRECTORY: RwLock<Vec<(PathBuf, NodeDirectory)>> = RwLock::new(Vec::new());
+static NODE_DIRECTORY: RwLock<Vec<(PathBuf, Option<NodeDirectory>)>> = RwLock::new(Vec::new());
+
+#[cfg(not(target_os = "windows"))]
+struct CachedShellPath {
+    interactive: bool,
+    shell: OsString,
+    inherited_path: Option<OsString>,
+    started: Instant,
+    value: Arc<OnceLock<Option<OsString>>>,
+}
+
+#[cfg(not(target_os = "windows"))]
+static SHELL_PATH_CACHE: Mutex<Vec<CachedShellPath>> = Mutex::new(Vec::new());
 
 /// The directory of the `node` pi should run with, and where it goes in the
 /// child's PATH.
@@ -80,7 +98,7 @@ impl fmt::Display for Version {
 /// supported too; a new major is not (see docs/APP_PRINCIPLES.md).
 pub const MIN_PI: Version = Version {
     major: 1,
-    minor: 4,
+    minor: 0,
     patch: 0,
 };
 
@@ -278,6 +296,33 @@ fn command(executable: &Path) -> Command {
 
 /// Finds pi, reads its version and checks that the app supports it.
 pub fn check_installation(launch: &Launch) -> Result<Installation, CheckError> {
+    check_installation_in(launch, &LookupEnv::current(), true)
+}
+
+#[derive(Clone)]
+struct LookupEnv {
+    path: Option<OsString>,
+    shell: Option<OsString>,
+    home: Option<PathBuf>,
+    pi_executable: Option<OsString>,
+}
+
+impl LookupEnv {
+    fn current() -> Self {
+        Self {
+            path: std::env::var_os("PATH"),
+            shell: std::env::var_os("SHELL"),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            pi_executable: std::env::var_os("PI_EXECUTABLE"),
+        }
+    }
+}
+
+fn check_installation_in(
+    launch: &Launch,
+    env: &LookupEnv,
+    background_warm: bool,
+) -> Result<Installation, CheckError> {
     if let Some(host) = &launch.host {
         return check_installation_there(host, launch);
     }
@@ -290,20 +335,45 @@ pub fn check_installation(launch: &Launch) -> Result<Installation, CheckError> {
                 details: t!("pi-no-such-file"),
             });
         }
-        None => discover().ok_or(CheckError::NotFound)?,
+        None => discover_in(env).ok_or(CheckError::NotFound)?,
     };
-    remember_node_directory(&executable);
-    let mut version_command = command(&executable);
-    let output = run_with_timeout(
-        version_command
-            .arg("--version")
-            .env("PATH", path_with_executable_dir(&executable)),
-        COMMAND_TIMEOUT,
-    )
-    .map_err(|details| CheckError::VersionUnreadable {
-        executable: executable.clone(),
-        details,
-    })?;
+    let node_lookup = prepare_node_directory_in(&executable, env);
+    let run_version = || {
+        let mut version_command = command(&executable);
+        run_with_timeout(
+            version_command
+                .arg("--version")
+                .env("PATH", path_with_executable_dir_in(&executable, env.path.as_deref())),
+            COMMAND_TIMEOUT,
+        )
+    };
+    let output = match run_version() {
+        Ok(output) => {
+            if node_lookup == NodeLookup::DeferredInteractive && background_warm {
+                let executable = executable.clone();
+                let env = env.clone();
+                thread::spawn(move || {
+                    remember_interactive_node_directory_in(&executable, &env);
+                });
+            }
+            output
+        }
+        Err(_) if node_lookup == NodeLookup::DeferredInteractive => {
+            // A wrapper script may still call bare `node`; resolve the
+            // interactive shell's node now and try `--version` once more.
+            remember_interactive_node_directory_in(&executable, env);
+            run_version().map_err(|details| CheckError::VersionUnreadable {
+                executable: executable.clone(),
+                details,
+            })?
+        }
+        Err(details) => {
+            return Err(CheckError::VersionUnreadable {
+                executable: executable.clone(),
+                details,
+            });
+        }
+    };
 
     let version = Version::find_in(&output).ok_or_else(|| CheckError::VersionUnreadable {
         executable: executable.clone(),
@@ -393,25 +463,35 @@ fn expand_there(machine: &machine::Machine, path: &Path) -> PathBuf {
 }
 
 /// Explicit `PI_EXECUTABLE` first, then the general lookup.
-fn discover() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("PI_EXECUTABLE") {
+fn discover_in(env: &LookupEnv) -> Option<PathBuf> {
+    if let Some(explicit) = &env.pi_executable {
         let path = PathBuf::from(explicit);
         return path.is_file().then_some(path);
     }
-    find_executable("pi")
+    find_executable_in("pi", env)
 }
 
 /// The inherited `PATH`, then the user's login shell. Apps started from Finder
 /// do not inherit PATH entries added by shell rc files (nvm, fnm, volta), so
 /// the shell lookup can find programs such as `pi` there. Blocking.
 pub fn find_executable(name: &str) -> Option<PathBuf> {
-    find_on_path(name).or_else(|| find_in_login_shell(name))
+    find_executable_in(name, &LookupEnv::current())
+}
+
+fn find_executable_in(name: &str, env: &LookupEnv) -> Option<PathBuf> {
+    find_on_path_in(name, env.path.as_deref())
+        .or_else(|| find_in_shell_in(name, false, env))
+        .or_else(|| find_in_shell_in(name, true, env))
 }
 
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    find_on_path_in(name, std::env::var_os("PATH").as_deref())
+}
+
+fn find_on_path_in(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let path = path?;
     let extensions = executable_extensions(name);
-    std::env::split_paths(&path).find_map(|directory| {
+    std::env::split_paths(path).find_map(|directory| {
         extensions
             .iter()
             .map(|extension| directory.join(format!("{name}{extension}")))
@@ -450,13 +530,18 @@ fn executable_extensions(_name: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn find_in_login_shell(_name: &str) -> Option<PathBuf> {
+fn find_in_shell_in(_name: &str, _interactive: bool, _env: &LookupEnv) -> Option<PathBuf> {
     // There is no login shell; a windowed app inherits the user's PATH.
     None
 }
 
+#[cfg(target_os = "windows")]
+fn cached_shell_path_in(_interactive: bool, _env: &LookupEnv) -> Option<OsString> {
+    None
+}
+
 #[cfg(not(target_os = "windows"))]
-fn find_in_login_shell(name: &str) -> Option<PathBuf> {
+fn find_in_shell_in(name: &str, interactive: bool, env: &LookupEnv) -> Option<PathBuf> {
     // `name` comes from our code or a plugin manifest: only plain names are looked up.
     if !name
         .chars()
@@ -464,27 +549,91 @@ fn find_in_login_shell(name: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| {
+    let path = shell_path_in(interactive, env)?;
+    find_on_path_in(name, Some(&path))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn default_shell(env: &LookupEnv) -> OsString {
+    env.shell.clone().unwrap_or_else(|| {
         OsString::from(if cfg!(target_os = "macos") {
             "/bin/zsh"
         } else {
             "/bin/bash"
         })
-    });
-    let output = run_with_timeout(
-        Command::new(shell).args(["-ilc", &format!("command -v {name}")]),
-        COMMAND_TIMEOUT,
-    )
-    .ok()?;
+    })
+}
 
-    // Interactive shells may print banners; the answer is the last absolute path.
+/// Returns a shell `PATH` only if this check burst already queried it.
+#[cfg(not(target_os = "windows"))]
+fn cached_shell_path_in(interactive: bool, env: &LookupEnv) -> Option<OsString> {
+    let shell = default_shell(env);
+    let cache = SHELL_PATH_CACHE.lock().ok()?;
+    cache
+        .iter()
+        .find(|entry| {
+            entry.started.elapsed() < SHELL_PATH_CACHE_TTL
+                && entry.interactive == interactive
+                && entry.shell == shell
+                && entry.inherited_path == env.path
+        })
+        .and_then(|entry| entry.value.get().cloned().flatten())
+}
+
+/// Reads `$PATH` from the user's login (`-lc`) or interactive login (`-ilc`)
+/// shell, coalescing concurrent lookups within [`SHELL_PATH_CACHE_TTL`] so
+/// checking `pi`, `node`, setups and plugins at startup spawns the shell at
+/// most once per mode, while "Check again" still sees fresh installations.
+#[cfg(not(target_os = "windows"))]
+fn shell_path_in(interactive: bool, env: &LookupEnv) -> Option<OsString> {
+    let shell = default_shell(env);
+    let cell = {
+        let mut cache = SHELL_PATH_CACHE.lock().ok()?;
+        cache.retain(|entry| entry.started.elapsed() < SHELL_PATH_CACHE_TTL);
+        if let Some(existing) = cache.iter().find(|entry| {
+            entry.interactive == interactive
+                && entry.shell == shell
+                && entry.inherited_path == env.path
+        }) {
+            existing.value.clone()
+        } else {
+            let value = Arc::new(OnceLock::new());
+            cache.push(CachedShellPath {
+                interactive,
+                shell: shell.clone(),
+                inherited_path: env.path.clone(),
+                started: Instant::now(),
+                value: value.clone(),
+            });
+            value
+        }
+    };
+    cell.get_or_init(|| query_shell_path(interactive, &shell, env.path.as_deref()))
+        .clone()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_shell_path(
+    interactive: bool,
+    shell: &OsStr,
+    inherited_path: Option<&OsStr>,
+) -> Option<OsString> {
+    let flag = if interactive { "-ilc" } else { "-lc" };
+    // Run `/bin/sh` as an external command so non-POSIX shells (fish, nushell,
+    // tcsh) serialize their exported PATH for us, and mark the line so shell
+    // startup banners cannot be mistaken for it.
+    let script = format!("/bin/sh -c 'printf \"\\n{SHELL_PATH_MARKER}%s\\n\" \"$PATH\"'");
+    let mut cmd = Command::new(shell);
+    if let Some(path) = inherited_path {
+        cmd.env("PATH", path);
+    }
+    let output = run_with_timeout(cmd.args([flag, &script]), COMMAND_TIMEOUT).ok()?;
     output
         .lines()
         .rev()
-        .map(str::trim)
-        .find(|line| line.starts_with('/'))
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
+        .find_map(|line| line.trim().strip_prefix(SHELL_PATH_MARKER))
+        .filter(|path| !path.is_empty())
+        .map(OsString::from)
 }
 
 #[cfg(target_os = "windows")]
@@ -497,36 +646,114 @@ fn node_executable_name() -> &'static str {
     "node"
 }
 
-/// Finds `node` for a pi that has none next to it and keeps its directory for
-/// `path_with_executable_dir`. Every check looks again, so "Check again" picks
-/// up a node installed or switched since. Blocking.
-fn remember_node_directory(executable: &Path) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeLookup {
+    Complete,
+    /// `pi` is not an `env node` script, so interactive shell lookup was
+    /// skipped before `--version` and can finish asynchronously (or on retry).
+    DeferredInteractive,
+}
+
+/// Whether `executable` has a `#!` line asking `env` for `node` (such as
+/// `#!/usr/bin/env node`), meaning it needs `node` on `PATH` to start.
+fn uses_env_node(executable: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(executable) else {
+        return false;
+    };
+    let mut header = [0u8; 128];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    let header = &header[..read];
+    if !header.starts_with(b"#!") {
+        return false;
+    }
+    let first_line = header
+        .split(|&byte| byte == b'\n' || byte == b'\r')
+        .next()
+        .unwrap_or(header);
+    let line = String::from_utf8_lossy(first_line);
+    let shebang = line.strip_prefix("#!").unwrap_or(&line).trim();
+    let mut parts = shebang.split_whitespace();
+    let Some(interpreter) = parts.next() else {
+        return false;
+    };
+    Path::new(interpreter).file_name() == Some(OsStr::new("env"))
+        && parts.any(|part| !part.starts_with('-') && part == "node")
+}
+
+fn node_directory_for(
+    chosen: Option<PathBuf>,
+    on_path: &Option<PathBuf>,
+) -> Option<NodeDirectory> {
+    let node = chosen?;
+    Some(NodeDirectory {
+        directory: node.parent()?.to_path_buf(),
+        before: on_path
+            .as_ref()
+            .filter(|other| !same_file(other, &node))
+            .and_then(|other| other.parent().map(Path::to_path_buf)),
+    })
+}
+
+fn store_node_directory(executable: &Path, node_directory: Option<NodeDirectory>) {
+    if let Ok(mut remembered) = NODE_DIRECTORY.write() {
+        remembered.retain(|(known, _)| known != executable);
+        remembered.push((executable.to_path_buf(), node_directory));
+    }
+}
+
+/// Prepares `NODE_DIRECTORY` for `executable` without spawning an interactive
+/// login shell unless `executable` actually needs `env node` and the inherited
+/// `PATH` does not already lead with a user-installed `node`.
+fn prepare_node_directory_in(executable: &Path, env: &LookupEnv) -> NodeLookup {
     let beside_pi = executable
         .parent()
         .is_some_and(|directory| directory.join(node_executable_name()).is_file());
-    let node_directory = if beside_pi {
-        None
-    } else {
-        // The node a terminal would use: the login shell's choice (mise, fnm
-        // and others set it up in shell rc files), else the inherited PATH.
-        let on_path = find_on_path("node");
-        find_in_login_shell("node")
-            .or_else(|| on_path.clone())
-            .and_then(|node| {
-                Some(NodeDirectory {
-                    directory: node.parent()?.to_path_buf(),
-                    before: on_path
-                        .filter(|other| !same_file(other, &node))
-                        .and_then(|other| other.parent().map(Path::to_path_buf)),
-                })
-            })
-    };
-    if let Ok(mut remembered) = NODE_DIRECTORY.write() {
-        remembered.retain(|(known, _)| known != executable);
-        if let Some(node_directory) = node_directory {
-            remembered.push((executable.to_path_buf(), node_directory));
-        }
+    if beside_pi {
+        store_node_directory(executable, None);
+        return NodeLookup::Complete;
     }
+
+    let on_path = find_on_path_in("node", env.path.as_deref());
+    let user_node_on_path = match (&on_path, &env.home) {
+        (Some(node), Some(home)) => node.starts_with(home),
+        _ => false,
+    };
+    if user_node_on_path {
+        store_node_directory(executable, node_directory_for(on_path.clone(), &on_path));
+        return NodeLookup::Complete;
+    }
+
+    if cfg!(target_os = "windows") {
+        store_node_directory(executable, node_directory_for(on_path.clone(), &on_path));
+        return NodeLookup::Complete;
+    }
+
+    if uses_env_node(executable) {
+        remember_interactive_node_directory_in(executable, env);
+        return NodeLookup::Complete;
+    }
+
+    // Native binaries and self-contained launchers (e.g. pi-rs) do not need
+    // `.zshrc`'s node just to report `--version`: seed from any already-queried
+    // `-lc` PATH or inherited PATH, and defer `-ilc` off the startup path.
+    let preliminary = cached_shell_path_in(false, env)
+        .and_then(|path| find_on_path_in("node", Some(&path)))
+        .or_else(|| on_path.clone());
+    store_node_directory(executable, node_directory_for(preliminary, &on_path));
+    NodeLookup::DeferredInteractive
+}
+
+/// Resolves the `node` a terminal would pick (including version managers such
+/// as fnm, mise or nvm configured in interactive shell rc files) and stores it
+/// for [`path_with_executable_dir`]. Blocking.
+fn remember_interactive_node_directory_in(executable: &Path, env: &LookupEnv) {
+    let on_path = find_on_path_in("node", env.path.as_deref());
+    let chosen = find_in_shell_in("node", true, env)
+        .or_else(|| find_in_shell_in("node", false, env))
+        .or_else(|| on_path.clone());
+    store_node_directory(executable, node_directory_for(chosen, &on_path));
 }
 
 /// Whether two paths are the same file, through symlinks too.
@@ -543,20 +770,22 @@ fn same_file(left: &Path, right: &Path) -> bool {
 /// the inherited PATH with the remembered node's directory (see
 /// `child_path`). Does not block.
 pub fn path_with_executable_dir(executable: &Path) -> OsString {
-    // Another program (a plugin) gets the node of the pi checked last, as
-    // before setups. The executable's own directory stays first either way.
+    path_with_executable_dir_in(executable, std::env::var_os("PATH").as_deref())
+}
+
+fn path_with_executable_dir_in(executable: &Path, inherited: Option<&OsStr>) -> OsString {
     let node_directory = NODE_DIRECTORY.read().ok().and_then(|remembered| {
-        remembered
-            .iter()
-            .find(|(known, _)| known == executable)
-            .or(remembered.last())
-            .map(|(_, node_directory)| node_directory.clone())
+        match remembered.iter().find(|(known, _)| known == executable) {
+            Some((_, node_directory)) => node_directory.clone(),
+            // Another program (a plugin) gets the node of the pi checked last, as
+            // before setups. The executable's own directory stays first either way.
+            None => remembered
+                .iter()
+                .rev()
+                .find_map(|(_, node_directory)| node_directory.clone()),
+        }
     });
-    child_path(
-        executable,
-        std::env::var_os("PATH").as_deref(),
-        node_directory.as_ref(),
-    )
+    child_path(executable, inherited, node_directory.as_ref())
 }
 
 /// The node directory moves as little as it can, so the other tools on the
@@ -617,9 +846,11 @@ pub(crate) fn run_with_timeout(command: &mut Command, timeout: Duration) -> Resu
 
     let mut stdout = child.stdout.take().ok_or("stdout is unavailable")?;
     let mut stderr = child.stderr.take().ok_or("stderr is unavailable")?;
-    let reader = thread::spawn(move || {
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
         let mut text = String::new();
-        stdout.read_to_string(&mut text).map(|_| text)
+        let result = stdout.read_to_string(&mut text).map(|_| text);
+        let _ = stdout_tx.send(result);
     });
     // Read stderr too, so a chatty child cannot block on a full pipe; its
     // last line explains failures (e.g. "env: node: No such file or directory").
@@ -630,13 +861,26 @@ pub(crate) fn run_with_timeout(command: &mut Command, timeout: Duration) -> Resu
     });
 
     let started = Instant::now();
+    // Exiting closes stdout, waking `recv_timeout` without a 20 ms polling floor.
+    let stdout_result = match stdout_rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if let Err(error) = child.kill() {
+                return Err(t!("pi-timed-out", error = error));
+            }
+            let _ = child.wait();
+            return Err(t!("pi-no-answer", seconds = timeout.as_secs()));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err("the reader thread panicked".to_string());
+        }
+    };
+
+    let mut poll = Duration::from_millis(1);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let text = reader
-                    .join()
-                    .map_err(|_| "the reader thread panicked".to_string())?
-                    .map_err(|error| error.to_string())?;
+                let text = stdout_result.map_err(|error| error.to_string())?;
                 let error_text = error_reader.join().unwrap_or_default();
                 return if status.success() {
                     Ok(text)
@@ -656,9 +900,13 @@ pub(crate) fn run_with_timeout(command: &mut Command, timeout: Duration) -> Resu
                 if let Err(error) = child.kill() {
                     return Err(t!("pi-timed-out", error = error));
                 }
+                let _ = child.wait();
                 return Err(t!("pi-no-answer", seconds = timeout.as_secs()));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                thread::sleep(poll);
+                poll = (poll * 2).min(Duration::from_millis(20));
+            }
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -670,13 +918,14 @@ pub fn spawn_pi(
     workspace: &Path,
     session: Option<&Path>,
     extensions: &[PathBuf],
+    extra_args: &[String],
 ) -> std::io::Result<(JsonlProcess, mpsc::Receiver<JsonlMessage>)> {
     if remote_path::host(workspace) != installation.launch.host.as_deref() {
         // A project never runs on the wrong machine, whatever went wrong.
         return Err(std::io::Error::other(t!("machine-wrong-project")));
     }
     if let Some((host, there)) = remote_path::split(workspace) {
-        return Ok(spawn_pi_there(installation, host, there, session));
+        return Ok(spawn_pi_there(installation, host, there, session, extra_args));
     }
     let mut command = installation.command();
     command.args(["--mode", "rpc"]);
@@ -690,6 +939,7 @@ pub fn spawn_pi(
     if let Some(session) = session {
         command.arg("--session").arg(session);
     }
+    command.args(extra_args);
     // The setup's own arguments last, so they can add to ours.
     command.args(&installation.launch.args);
     command.current_dir(workspace);
@@ -703,10 +953,12 @@ fn spawn_pi_there(
     host: &str,
     workspace: PathBuf,
     session: Option<&Path>,
+    extra_args: &[String],
 ) -> (JsonlProcess, mpsc::Receiver<JsonlMessage>) {
     let session = session.map(remote_path::there);
     let program = installation.executable.clone();
     let variables = installation.variables_there();
+    let extra_args = extra_args.to_vec();
     let own = installation.launch.args.clone();
     let (process, receiver) = machine::get(host).start_pi(move |machine| {
         let bridge = machine.keep("pi-gpui-bridge.ts", BRIDGE_SOURCE)?;
@@ -719,6 +971,7 @@ fn spawn_pi_there(
         if let Some(session) = &session {
             args.extend(["--session".into(), session.display().to_string()]);
         }
+        args.extend(extra_args.iter().cloned());
         args.extend(own.iter().cloned());
         Ok(serde_json::json!({
             "program": &program,
@@ -767,7 +1020,7 @@ pub async fn rename_session(
     name: String,
 ) -> Result<(), String> {
     use futures::StreamExt as _;
-    let (process, mut receiver) = spawn_pi(&installation, &workspace, Some(&session), &[])
+    let (process, mut receiver) = spawn_pi(&installation, &workspace, Some(&session), &[], &[])
         .map_err(|error| error.to_string())?;
     process
         .send(serde_json::json!({ "id": "rename", "type": "set_session_name", "name": name }))?;
@@ -819,7 +1072,9 @@ mod tests {
     #[test]
     fn supports_the_minimum_and_newer_minors_of_the_same_major() {
         let version = |text| Version::find_in(text).expect("version");
-        assert!(!supports(version("1.3.9")));
+        assert!(!supports(version("0.9.9")));
+        assert!(supports(version("1.0.0")));
+        assert!(supports(version("1.0.6")));
         assert!(supports(version("1.4.0")));
         assert!(supports(version("1.4.7")));
         assert!(supports(version("1.9.0")));
@@ -959,5 +1214,272 @@ mod tests {
         let mut names = variables(&setup);
         names.sort();
         assert_eq!(names, ["HTTPS_PROXY", "PATH", "PI_CODING_AGENT_DIR"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fast_commands_finish_without_polling_delay() {
+        let started = Instant::now();
+        for _ in 0..5 {
+            let output =
+                run_with_timeout(Command::new("/bin/echo").arg("pi 1.4.0"), Duration::from_secs(1))
+                    .expect("echo succeeds");
+            assert_eq!(output.trim(), "pi 1.4.0");
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(80),
+            "5 fast commands took {:?} (expected < 80ms without 20ms polling sleeps)",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    struct TestDir(PathBuf);
+
+    #[cfg(unix)]
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "pi-code-pi-test-{}-{label}-{id}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self(path)
+        }
+
+        fn write_executable(&self, relative: &str, contents: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = self.0.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dir");
+            }
+            std::fs::write(&path, contents).expect("write script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod +x");
+            path
+        }
+
+        fn make_fake_shell(&self, login_bin: &Path, interactive_bin: &Path, interactive_delay_ms: u64) -> (PathBuf, PathBuf) {
+            let log = self.0.join("shell-calls.log");
+            let delay_cmd = if interactive_delay_ms > 0 {
+                format!("sleep {}.{:03}", interactive_delay_ms / 1000, interactive_delay_ms % 1000)
+            } else {
+                "true".to_string()
+            };
+            let script = format!(
+                "#!/bin/sh\n\
+                 flag=\"$1\"\n\
+                 cmd=\"$2\"\n\
+                 printf '%s\\n' \"$flag\" >> '{}'\n\
+                 echo 'Welcome to noisy shell banner'\n\
+                 if [ \"$flag\" = '-lc' ]; then\n\
+                   export PATH='{}:'\"$PATH\"\n\
+                 elif [ \"$flag\" = '-ilc' ]; then\n\
+                   {delay_cmd}\n\
+                   export PATH='{}:{}:'\"$PATH\"\n\
+                 fi\n\
+                 eval \"$cmd\"\n",
+                log.display(),
+                login_bin.display(),
+                interactive_bin.display(),
+                login_bin.display(),
+            );
+            (self.write_executable("fake-shell", &script), log)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_interactive_login_shell_finds_standalone_pi_without_interactive_rc() {
+        let dir = TestDir::new("non-interactive");
+        let pi_path = dir.write_executable("login-bin/pi", "#!/bin/sh\necho 'pi 1.4.0'\n");
+        let interactive_bin = dir.0.join("interactive-bin");
+        std::fs::create_dir_all(&interactive_bin).unwrap();
+        let (shell, log) = dir.make_fake_shell(pi_path.parent().unwrap(), &interactive_bin, 1500);
+        let env = LookupEnv {
+            path: Some(OsString::from("/usr/bin:/bin")),
+            shell: Some(shell.into_os_string()),
+            home: Some(dir.0.join("home")),
+            pi_executable: None,
+        };
+
+        let started = Instant::now();
+        let installation =
+            check_installation_in(&Launch::default(), &env, false).expect("finds pi via -lc");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-lc"]);
+        assert!(
+            started.elapsed() < Duration::from_millis(1200),
+            "check_installation blocked on slow -ilc shell: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(installation.executable, pi_path);
+        assert_eq!(installation.version, Version::find_in("1.4.0").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_pi_and_node_in_interactive_rc_query_shell_only_once() {
+        let dir = TestDir::new("coalesced-ilc");
+        let empty_login = dir.0.join("empty-login");
+        std::fs::create_dir_all(&empty_login).unwrap();
+        // Separate folders so `beside_pi` is false and both lookups need `-ilc`.
+        let pi_path = dir.write_executable("interactive-pi/pi", "#!/usr/bin/env node\n");
+        let node_path =
+            dir.write_executable("interactive-node/node", "#!/bin/sh\necho 'pi 1.4.5'\n");
+        let log = dir.0.join("shell-calls.log");
+        let shell = dir.write_executable(
+            "fake-shell",
+            &format!(
+                "#!/bin/sh\n\
+                 flag=\"$1\"\n\
+                 cmd=\"$2\"\n\
+                 printf '%s\\n' \"$flag\" >> '{}'\n\
+                 if [ \"$flag\" = '-ilc' ]; then\n\
+                   export PATH='{}:{}:'\"$PATH\"\n\
+                 fi\n\
+                 eval \"$cmd\"\n",
+                log.display(),
+                pi_path.parent().unwrap().display(),
+                node_path.parent().unwrap().display(),
+            ),
+        );
+        let env = LookupEnv {
+            path: Some(OsString::from("/usr/bin:/bin")),
+            shell: Some(shell.into_os_string()),
+            home: Some(dir.0.join("home")),
+            pi_executable: None,
+        };
+
+        let installation =
+            check_installation_in(&Launch::default(), &env, false).expect("finds pi and node");
+        assert_eq!(installation.executable, pi_path);
+        assert_eq!(installation.version, Version::find_in("1.4.5").unwrap());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-lc", "-ilc"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identifies_scripts_that_use_env_node() {
+        let dir = TestDir::new("shebangs");
+        let env_node = dir.write_executable("a", "#!/usr/bin/env node\nconsole.log(1)\n");
+        let env_s_node =
+            dir.write_executable("b", "#!/usr/bin/env -S node --no-warnings\nconsole.log(1)\n");
+        let direct_node = dir.write_executable("c", "#!/opt/homebrew/bin/node\n");
+        let sh_script = dir.write_executable("d", "#!/bin/sh\necho 'pi 1.4.0'\n");
+        let binary = dir.write_executable("e", "\x7fELF\x02\x01\x01\x00binary");
+
+        assert!(uses_env_node(&env_node));
+        assert!(uses_env_node(&env_s_node));
+        assert!(!uses_env_node(&direct_node));
+        assert!(!uses_env_node(&sh_script));
+        assert!(!uses_env_node(&binary));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_out_command_is_stopped() {
+        let started = Instant::now();
+        let result = run_with_timeout(
+            Command::new("/bin/sleep").arg("5"),
+            Duration::from_millis(100),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn node_script_pi_queries_interactive_shell_at_most_once() {
+        let dir = TestDir::new("single-ilc");
+        let login_bin = dir.0.join("login-bin");
+        std::fs::create_dir_all(&login_bin).unwrap();
+        // pi lives in login-bin (e.g. ~/.local/bin/pi), while node only exists in
+        // interactive-bin (e.g. fnm/nvm in ~/.zshrc).
+        let pi_path = dir.write_executable("login-bin/pi", "#!/usr/bin/env node\n");
+        let node_path = dir.write_executable("interactive-bin/node", "#!/bin/sh\necho 'pi 1.4.2'\n");
+        let (shell, log) = dir.make_fake_shell(&login_bin, node_path.parent().unwrap(), 0);
+        let env = LookupEnv {
+            path: Some(OsString::from("/usr/bin:/bin")),
+            shell: Some(shell.into_os_string()),
+            home: Some(dir.0.join("home")),
+            pi_executable: None,
+        };
+
+        let installation =
+            check_installation_in(&Launch::default(), &env, false).expect("finds pi and node");
+        assert_eq!(installation.executable, pi_path);
+        assert_eq!(installation.version, Version::find_in("1.4.2").unwrap());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let ilc_calls = calls.lines().filter(|&line| line == "-ilc").count();
+        assert_eq!(ilc_calls, 1, "expected at most 1 -ilc call, got calls:\n{calls}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_path_with_user_node_spawns_no_login_shell() {
+        let dir = TestDir::new("terminal-fast");
+        let home = dir.0.join("home");
+        let pi_path = dir.write_executable("bin/pi", "#!/usr/bin/env node\n");
+        let node_path =
+            dir.write_executable("home/.fnm/bin/node", "#!/bin/sh\necho 'pi 1.5.0'\n");
+        let (shell, log) =
+            dir.make_fake_shell(pi_path.parent().unwrap(), node_path.parent().unwrap(), 0);
+        let inherited = std::env::join_paths([
+            pi_path.parent().unwrap(),
+            node_path.parent().unwrap(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        let env = LookupEnv {
+            path: Some(inherited),
+            shell: Some(shell.into_os_string()),
+            home: Some(home),
+            pi_executable: None,
+        };
+
+        let installation =
+            check_installation_in(&Launch::default(), &env, false).expect("uses inherited PATH");
+        assert_eq!(installation.executable, pi_path);
+        assert_eq!(installation.version, Version::find_in("1.5.0").unwrap());
+        assert!(
+            !log.exists(),
+            "expected zero shell spawns when pi and user node are already on PATH, got: {:?}",
+            std::fs::read_to_string(&log)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_wrapper_needing_interactive_node_retries_and_succeeds() {
+        let dir = TestDir::new("sh-wrapper-fallback");
+        let pi_path = dir.write_executable("login-bin/pi", "#!/bin/sh\nexec node --version\n");
+        let node_path =
+            dir.write_executable("interactive-bin/node", "#!/bin/sh\necho 'pi 1.6.0'\n");
+        let (shell, _log) =
+            dir.make_fake_shell(pi_path.parent().unwrap(), node_path.parent().unwrap(), 0);
+        let env = LookupEnv {
+            path: Some(OsString::from("/usr/bin:/bin")),
+            shell: Some(shell.into_os_string()),
+            home: Some(dir.0.join("home")),
+            pi_executable: None,
+        };
+
+        let installation =
+            check_installation_in(&Launch::default(), &env, false).expect("falls back to -ilc node");
+        assert_eq!(installation.executable, pi_path);
+        assert_eq!(installation.version, Version::find_in("1.6.0").unwrap());
     }
 }

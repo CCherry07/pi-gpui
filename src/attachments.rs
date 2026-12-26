@@ -14,25 +14,45 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff"];
 
+pub const FOLD_LINE_THRESHOLD: usize = 20;
+pub const FOLD_CHAR_THRESHOLD: usize = 2_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentKind {
     Image,
     File,
+    Snippet,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attachment {
     /// Shown in the message field as `[label]`; unique within the field.
     pub label: String,
-    /// What the message sends.
+    /// What the message sends (empty for `AttachmentKind::Snippet`).
     pub path: PathBuf,
     pub kind: AttachmentKind,
+    /// Raw pasted text when `kind == AttachmentKind::Snippet`.
+    pub snippet_text: Option<String>,
 }
 
 impl Attachment {
     pub fn token(&self) -> String {
         format!("[{}]", self.label)
     }
+}
+
+pub fn line_count(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.lines().count().max(1)
+    }
+}
+
+/// Returns true when pasted plain text is large enough to fold into a compact
+/// `[Pasted text · N lines]` chip (matching Pie's 20-line / 2000-char thresholds).
+pub fn should_fold_pasted_text(text: &str) -> bool {
+    line_count(text) > FOLD_LINE_THRESHOLD || text.chars().count() > FOLD_CHAR_THRESHOLD
 }
 
 pub fn is_image(path: &Path) -> bool {
@@ -102,6 +122,8 @@ pub fn save_clipboard_image(image: &gpui::Image) -> std::io::Result<PathBuf> {
         ImageFormat::Webp => "webp",
         ImageFormat::Gif => "gif",
         ImageFormat::Svg => "svg",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
     };
     let path = std::env::temp_dir().join(format!("pi-clipboard-{}.{extension}", unique_id()));
     match image.format {
@@ -388,6 +410,63 @@ impl Picture {
         let mut pictures = Self::from_content(content);
         pictures.extend(image_paths_in(text).into_iter().map(Picture::File));
         pictures
+    }
+
+    /// Encodes a picture as a `pi-rs` RPC image content object
+    /// (`{"type": "image", "mimeType": "...", "data": "<base64>"}`).
+    /// Files larger than 12 MiB are skipped so RPC frames stay responsive.
+    pub fn to_rpc_image(&self) -> Option<serde_json::Value> {
+        use base64::Engine as _;
+        const MAX_INLINE_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+        match self {
+            Picture::File(path) => {
+                let mime = mime_type_for_image(path)?;
+                let metadata = std::fs::metadata(path).ok()?;
+                if metadata.len() == 0 || metadata.len() > MAX_INLINE_IMAGE_BYTES {
+                    return None;
+                }
+                let bytes = std::fs::read(path).ok()?;
+                Some(serde_json::json!({
+                    "type": "image",
+                    "mimeType": mime,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            }
+            Picture::Data(image) => {
+                let mime = match image.format {
+                    gpui::ImageFormat::Png => "image/png",
+                    gpui::ImageFormat::Jpeg => "image/jpeg",
+                    gpui::ImageFormat::Webp => "image/webp",
+                    gpui::ImageFormat::Gif => "image/gif",
+                    gpui::ImageFormat::Bmp => "image/bmp",
+                    gpui::ImageFormat::Tiff => "image/tiff",
+                    gpui::ImageFormat::Svg
+                    | gpui::ImageFormat::Ico
+                    | gpui::ImageFormat::Pnm => return None,
+                };
+                if image.bytes.is_empty() || image.bytes.len() as u64 > MAX_INLINE_IMAGE_BYTES {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "type": "image",
+                    "mimeType": mime,
+                    "data": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                }))
+            }
+        }
+    }
+}
+
+pub fn mime_type_for_image(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "tiff" | "tif" => Some("image/tiff"),
+        _ => None,
     }
 }
 

@@ -160,7 +160,7 @@ pub fn inspect(file: &Path) -> LinkState {
     let header: Option<Value> = serde_json::from_slice(sessions::trim_line(first)).ok();
     let Some(cwd) = header
         .as_ref()
-        .filter(|header| header["type"] == "session")
+        .filter(|header| sessions::is_session_header(header))
         .and_then(|header| header["cwd"].as_str())
     else {
         return unavailable(

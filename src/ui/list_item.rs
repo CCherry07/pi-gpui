@@ -101,7 +101,8 @@ impl ParentElement for ListItem {
 
 impl RenderOnce for ListItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = &cx.theme().colors;
+        let ui = cx.ui_theme();
+        let control = ui.control();
         let group: SharedString = format!("list-item:{}", self.id).into();
         let clickable = self.on_click.is_some();
 
@@ -115,14 +116,14 @@ impl RenderOnce for ListItem {
             .h(ui_px(ROW_HEIGHT, cx))
             .pl(px(6.) + indent_step(Settings::get(cx)) * self.indent_level as f32)
             .pr(px(4.))
-            .rounded(px(5.))
-            .when(self.selected, |this| this.bg(colors.ghost_element_selected))
+            .rounded(ui.radius.md.min(px(6.)))
+            .when(self.selected, |this| this.bg(ui.colors.sidebar_accent))
             .when(!self.selected, |this| {
-                this.hover(|style| style.bg(colors.ghost_element_hover))
+                this.hover(|style| style.bg(control.ghost_hover))
             })
             .when(clickable, |this| {
                 this.cursor_pointer()
-                    .active(|style| style.bg(colors.ghost_element_active))
+                    .active(|style| style.bg(control.pressed))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))
             .when_some(self.tooltip, |this, tooltip| {
@@ -226,20 +227,8 @@ impl KeyHint {
 }
 
 impl RenderOnce for KeyHint {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        div()
-            .flex_none()
-            .px(px(4.))
-            .rounded(px(3.))
-            .border_1()
-            .border_color(colors.border_variant)
-            .bg(colors.element_background)
-            .child(
-                Label::new(self.keys)
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted),
-            )
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        gpuicn::kbd::Kbd::new(self.keys)
     }
 }
 
@@ -284,7 +273,8 @@ impl Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let colors = &cx.theme().colors;
+        let ui = cx.ui_theme();
+        let control = ui.control();
         // Tooltips render in their own layer: offset from the cursor.
         div().pl(px(8.)).pt(px(10.)).child(
             div()
@@ -293,11 +283,12 @@ impl Render for Tooltip {
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(4.))
-                .rounded(px(6.))
+                .rounded(ui.radius.md)
                 .border_1()
-                .border_color(colors.border_variant)
-                .bg(colors.elevated_surface_background)
-                .shadow_md()
+                .border_color(control.surface_border)
+                .bg(ui.colors.popover)
+                .text_color(ui.colors.popover_foreground)
+                .shadow(ui.shadows.md.to_vec())
                 .child(Label::new(self.title.clone()).size(LabelSize::Small))
                 .when_some(self.keys.clone(), |this, keys| {
                     this.child(KeyHint::new(keys))

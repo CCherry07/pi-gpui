@@ -17,6 +17,40 @@ pub fn binding(keys: &str) -> String {
     }
 }
 
+/// Builds a `gpui::KeyBinding` from a macOS-style shortcut string, translating
+/// `cmd-` to `ctrl-` (and Linux overrides) on non-macOS systems.
+pub fn key_binding<A: gpui::Action>(
+    keys: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &gpui::App,
+) -> gpui::KeyBinding {
+    let translated = binding(keys);
+    let context_predicate = context
+        .map(|ctx| std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse(ctx).unwrap()));
+    gpui::KeyBinding::load(
+        &translated,
+        Box::new(action),
+        context_predicate,
+        false,
+        None,
+        cx,
+    )
+    .unwrap()
+}
+
+/// Parses a dynamic keystroke string using the host operating system.
+pub fn parse_keystroke(keys: &str) -> Result<gpui::Keystroke, gpui::InvalidKeystrokeError> {
+    let os = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    gpui::Keystroke::parse_with_os(keys, os)
+}
+
 /// A shortcut label: `⌘⇧T` on macOS, `Ctrl+Shift+T` elsewhere.
 pub fn label(keys: &str) -> String {
     if cfg!(target_os = "macos") {

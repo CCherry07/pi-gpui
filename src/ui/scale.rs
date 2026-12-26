@@ -111,6 +111,11 @@ mod tests {
             "message size",
         ),
         (
+            "src/chat/row_user.rs",
+            ".text_size(px(settings.agent_font_size), px(settings.agent_line_height()))",
+            "message size: matches transcript body so natural_width measures accurately",
+        ),
+        (
             "src/markdown.rs",
             ".text_size(px(renderer.sizes.body))",
             "message size: a whole message",
@@ -129,6 +134,16 @@ mod tests {
             "src/markdown.rs",
             ".line_height(px(renderer.sizes.body_line))",
             "message size: one block of a long document",
+        ),
+        (
+            "src/markdown.rs",
+            ".text_size(px(renderer.sizes.body))",
+            "message size: reasoning thought markdown derived from message size",
+        ),
+        (
+            "src/markdown.rs",
+            ".line_height(px(renderer.sizes.body_line))",
+            "message size: reasoning thought markdown derived from message size",
         ),
         (
             "src/markdown.rs",
@@ -139,6 +154,11 @@ mod tests {
             "src/markdown.rs",
             ".text_size(px(size), px(line_height))",
             "a heading: a share of the message size",
+        ),
+        (
+            "src/markdown.rs",
+            ".text_size(px(cell_size), px(cell_line))",
+            "table cell text: derived from message size",
         ),
         (
             "src/markdown.rs",
@@ -156,6 +176,11 @@ mod tests {
             "the check mark in that checkbox",
         ),
         // Code text: "Code size", not the interface scale.
+        (
+            "src/markdown.rs",
+            ".text_size(px(self.sizes.code), px(self.sizes.code_line))",
+            "code size: display math block",
+        ),
         (
             "src/markdown.rs",
             ".text_size(px(self.sizes.code), px(self.sizes.code_line))",
@@ -187,7 +212,11 @@ mod tests {
             ".max_h(px(480.))",
             "a picture in a message",
         ),
-        ("src/chat.rs", ".max_h(px(200.))", "a picture's thumbnail"),
+        (
+            "src/chat/row_footer.rs",
+            ".max_h(px(200.))",
+            "a picture's thumbnail",
+        ),
         (
             "src/text_input.rs",
             ".max_h(px(240.))",

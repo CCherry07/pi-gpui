@@ -125,7 +125,7 @@ pub fn set(owner: &Owner, draft: Draft, cx: &mut App) {
                 saved = store.revision;
                 store.saving.then(|| store.save())
             });
-            let Ok(Some(save)) = save else {
+            let Some(save) = save else {
                 break;
             };
             cx.background_executor().spawn(async move { save() }).await;
@@ -210,11 +210,20 @@ fn write(path: &Path, drafts: &Drafts) -> Result<(), String> {
     let contents = Value::from_iter(drafts.iter().map(|(owner, draft)| {
         let mut entry = json!({
             "text": draft.text.as_ref(),
-            "attachments": draft.attachments.iter().map(|attachment| json!({
-                "label": attachment.label,
-                "path": attachment.path.to_string_lossy(),
-                "image": attachment.kind == AttachmentKind::Image,
-            })).collect::<Vec<_>>(),
+            "attachments": draft.attachments.iter().map(|attachment| {
+                let mut item = json!({
+                    "label": attachment.label,
+                    "path": attachment.path.to_string_lossy(),
+                    "image": attachment.kind == AttachmentKind::Image,
+                });
+                if attachment.kind == AttachmentKind::Snippet {
+                    item["kind"] = json!("snippet");
+                    if let Some(snippet) = &attachment.snippet_text {
+                        item["snippet"] = json!(snippet);
+                    }
+                }
+                item
+            }).collect::<Vec<_>>(),
         });
         match owner {
             Owner::Session(file) => entry["session"] = json!(file.to_string_lossy()),
@@ -271,14 +280,18 @@ fn load(path: &Path) -> Drafts {
             .into_iter()
             .flatten()
             .filter_map(|attachment| {
+                let is_snippet = attachment["kind"].as_str() == Some("snippet");
                 Some(Attachment {
                     label: attachment["label"].as_str()?.to_string(),
-                    path: PathBuf::from(attachment["path"].as_str()?),
-                    kind: if attachment["image"].as_bool() == Some(true) {
+                    path: PathBuf::from(attachment["path"].as_str().unwrap_or_default()),
+                    kind: if is_snippet {
+                        AttachmentKind::Snippet
+                    } else if attachment["image"].as_bool() == Some(true) {
                         AttachmentKind::Image
                     } else {
                         AttachmentKind::File
                     },
+                    snippet_text: attachment["snippet"].as_str().map(str::to_string),
                 })
             })
             .collect();
@@ -337,11 +350,19 @@ mod tests {
                 label: "Image 1".into(),
                 path: "/tmp/pi-clipboard-1.png".into(),
                 kind: AttachmentKind::Image,
+                snippet_text: None,
             },
             Attachment {
                 label: "notes.txt".into(),
                 path: "/tmp/pi-gpui-attachments/1/notes.txt".into(),
                 kind: AttachmentKind::File,
+                snippet_text: None,
+            },
+            Attachment {
+                label: "Pasted text · 25 lines".into(),
+                path: PathBuf::new(),
+                kind: AttachmentKind::Snippet,
+                snippet_text: Some("line 1\nline 2".into()),
             },
         ];
         let drafts = vec![

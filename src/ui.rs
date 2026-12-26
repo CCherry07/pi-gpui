@@ -7,18 +7,18 @@
 
 mod animation;
 mod button;
+pub mod file_icon;
 mod icon;
 mod label;
 mod list_item;
-pub mod pi_gui_theme;
 pub mod prompt;
 mod scale;
 mod scrollbar;
-mod theme;
-pub mod user_theme;
+pub mod theme;
 
 pub use animation::AnimationTicker;
 pub use button::{Button, ButtonSize, ButtonStyle, IconButton, TintColor};
+pub use file_icon::FileTypeIcon;
 pub use icon::{Assets, Icon, IconName, IconSize, Spinner};
 pub use label::{Label, LabelSize, LoadingLabel};
 pub use list_item::{Indicator, KeyHint, ListItem, Tooltip, indent_step};
@@ -40,9 +40,9 @@ pub fn v_flex() -> Div {
 
 pub mod prelude {
     pub use super::{
-        ActiveTheme as _, Button, ButtonSize, ButtonStyle, Color, Icon, IconButton, IconName,
-        IconSize, Indicator, KeyHint, Label, LabelSize, ListItem, LoadingLabel, Scrollbar, Spinner,
-        TintColor, Tooltip, h_flex, indent_step, ui_px, v_flex,
+        ActiveTheme as _, Button, ButtonSize, ButtonStyle, Color, FileTypeIcon, Icon, IconButton,
+        IconName, IconSize, Indicator, KeyHint, Label, LabelSize, ListItem, LoadingLabel,
+        Scrollbar, Spinner, TintColor, Tooltip, h_flex, indent_step, ui_px, v_flex,
     };
     pub use gpui::prelude::*;
 }

@@ -64,41 +64,42 @@ struct StyleColors {
 }
 
 impl ButtonStyle {
+    /// Nova / `gpuicn` control colors derived directly from `UiTheme::control()`.
     fn colors(self, cx: &App) -> StyleColors {
+        let ui = cx.ui_theme();
+        let control = ui.control();
         let colors = &cx.theme().colors;
         let transparent = gpui::transparent_black();
         match self {
             ButtonStyle::Filled => StyleColors {
-                background: colors.element_background,
-                hover: colors.element_hover,
-                active: colors.element_active,
+                background: ui.colors.secondary.into(),
+                hover: ui.colors.accent.into(),
+                active: control.pressed.into(),
                 border: None,
             },
             ButtonStyle::Subtle => StyleColors {
                 background: transparent,
-                hover: colors.ghost_element_hover,
-                active: colors.ghost_element_active,
+                hover: control.ghost_hover.into(),
+                active: control.pressed.into(),
                 border: None,
             },
             ButtonStyle::Outlined => StyleColors {
-                background: transparent,
-                hover: colors.ghost_element_hover,
-                active: colors.ghost_element_active,
-                border: Some(colors.border),
+                background: control.background.into(),
+                hover: control.hover.into(),
+                active: control.pressed.into(),
+                border: Some(control.border.into()),
             },
-            // Themes define status backgrounds as opaque (Ayu) or translucent
-            // (One Dark); mixing in the accent works for both.
             ButtonStyle::Tinted(TintColor::Accent) => StyleColors {
                 background: colors.info_background,
                 hover: colors.info_background.blend(colors.info.opacity(0.15)),
                 active: colors.info_background.blend(colors.info.opacity(0.28)),
-                border: Some(colors.info.opacity(0.35)),
+                border: Some(colors.info.opacity(0.30)),
             },
             ButtonStyle::Tinted(TintColor::Error) => StyleColors {
-                background: colors.error_background,
-                hover: colors.error_background.blend(colors.error.opacity(0.15)),
+                background: control.destructive_background.into(),
+                hover: control.destructive_hover.into(),
                 active: colors.error_background.blend(colors.error.opacity(0.28)),
-                border: Some(colors.error.opacity(0.35)),
+                border: Some(control.destructive_border.into()),
             },
         }
     }
@@ -156,11 +157,11 @@ impl ButtonLike {
 
     fn render(self, children: Vec<gpui::AnyElement>, cx: &App) -> impl IntoElement + use<> {
         let colors = self.style.colors(cx);
-        let theme = &cx.theme().colors;
+        let ui = cx.ui_theme();
         let height = self.size.height(Settings::get(cx));
         let interactive = !self.disabled && !self.loading;
         let background = if self.selected {
-            theme.element_selected
+            ui.colors.accent.into()
         } else {
             colors.background
         };
@@ -173,7 +174,7 @@ impl ButtonLike {
             .justify_center()
             .gap(px(4.))
             .h(height)
-            .rounded(px(5.))
+            .rounded(ui.radius.md.min(px(8.)))
             .bg(background)
             .when(self.square, |this| this.w(height))
             .when(!self.square, |this| this.px(px(8.)))

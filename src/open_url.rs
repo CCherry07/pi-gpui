@@ -11,7 +11,9 @@ pub struct OpenRequest {
 }
 
 pub fn parse(url: &str) -> Option<OpenRequest> {
-    let rest = url.strip_prefix("pi-gpui://open")?;
+    let rest = url
+        .strip_prefix("pi-code://open")
+        .or_else(|| url.strip_prefix("pi-gpui://open"))?;
     let query = rest.trim_start_matches('/').strip_prefix('?').unwrap_or("");
     let mut workspace = None;
     let mut session = None;
@@ -37,7 +39,7 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
 /// Linux only: a second launch hands its folder to the running app.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn workspace_link(workspace: &std::path::Path) -> String {
-    let mut link = String::from("pi-gpui://open?workspace=");
+    let mut link = String::from("pi-code://open?workspace=");
     for &byte in path_bytes(workspace).iter() {
         if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
             link.push(byte as char);
@@ -104,9 +106,12 @@ mod tests {
 
     #[test]
     fn session_is_optional() {
-        let request = parse("pi-gpui://open/?workspace=/srv/x").unwrap();
+        let request = parse("pi-code://open/?workspace=/srv/x").unwrap();
         assert_eq!(request.workspace, "/srv/x");
         assert_eq!(request.session, None);
+        let legacy = parse("pi-gpui://open/?workspace=/srv/x").unwrap();
+        assert_eq!(legacy.workspace, "/srv/x");
+        assert_eq!(legacy.session, None);
     }
 
     #[test]
