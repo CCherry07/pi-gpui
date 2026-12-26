@@ -747,6 +747,15 @@ fn open_budget_db_readonly(db_path: &Path) -> Result<Option<Connection>, String>
     .map_err(|err| format!("failed to open budget ledger {}: {err}", db_path.display()))?;
     conn.busy_timeout(Duration::from_millis(1000))
         .map_err(|err| format!("failed to configure SQLite busy_timeout: {err}"))?;
+    let quick_check: String = conn
+        .query_row("PRAGMA quick_check;", [], |row| row.get(0))
+        .map_err(|err| format!("SQLite quick_check failed on {}: {err}", db_path.display()))?;
+    if !quick_check.eq_ignore_ascii_case("ok") {
+        return Err(format!(
+            "SQLite quick_check failed on {}: {quick_check}",
+            db_path.display()
+        ));
+    }
 
     let has_tables: bool = conn
         .query_row(
@@ -807,7 +816,8 @@ fn build_rule_card(
                     Err(_) => {}
                 }
                 if let Some((ws, we)) = cycle.window_bounds {
-                    match query_scope_spend_only(conn, provider_id, ws, we) {
+                    let we_excl = we.saturating_add(1).min(cycle.end_exclusive_ms);
+                    match query_scope_spend_only(conn, provider_id, ws, we_excl) {
                         Ok(w_spend) => window_spend_usd = Some(w_spend),
                         Err(err) if db_error.is_none() => *db_error = Some(err),
                         Err(_) => {}
@@ -1617,6 +1627,12 @@ fn build_active_cycle(
 
 fn format_date(date: NaiveDate) -> String {
     date.format("%Y-%m-%d").to_string()
+}
+
+pub fn today_in_timezone(timezone: Option<&str>) -> NaiveDate {
+    let tz = resolve_timezone(timezone).unwrap_or(BudgetTimezone::Local);
+    let now_ms = Utc::now().timestamp_millis();
+    local_date_at(now_ms, tz).unwrap_or_else(|_| Local::now().date_naive())
 }
 
 pub(crate) fn local_date_at(now_ms: i64, tz: BudgetTimezone) -> Result<NaiveDate, String> {

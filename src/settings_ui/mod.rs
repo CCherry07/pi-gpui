@@ -54,6 +54,7 @@ pub fn bind_keys(cx: &mut App) {
             cx,
         ),
         KeyBinding::new("escape", ClosePreviewModal, Some(FILE_PREVIEW_MODAL_CONTEXT)),
+        KeyBinding::new("escape", ClosePreviewModal, Some(SETTINGS_WINDOW_CONTEXT)),
     ]);
 }
 
@@ -131,6 +132,7 @@ pub struct SettingsWindow {
     pub permissions_slot: ConfigLoadSlot<crate::pi_config::permissions::StoredPermissionsConfig>,
     pub session_modes_slot: ConfigLoadSlot<crate::pi_config::modes::AgentModes>,
     pub budget_slot: ConfigLoadSlot<crate::pi_config::budget::BudgetDashboardSnapshot>,
+    pub budget_draft_config: Option<crate::pi_config::budget::BudgetConfig>,
     pub budget_range: crate::pi_config::budget::BudgetTimeRange,
     pub budget_dimension: crate::pi_config::budget::BreakdownDimension,
     pub budget_metric: tabs::usage_budget::BudgetMetricMode,
@@ -333,6 +335,7 @@ impl SettingsWindow {
                     SettingsTab::Features => this.load_features_async(false, cx),
                     SettingsTab::Mcp => this.load_mcp_async(false, cx),
                     SettingsTab::Skills => this.load_skills_async(false, cx),
+                    SettingsTab::UsageBudget => this.load_budget_async(false, cx),
                     SettingsTab::Projects => this.load_projects_insights_async(false, cx),
                     SettingsTab::Plugins => match this.plugin_track {
                         tabs::plugins::PluginTrack::PiNativePlugins => {
@@ -465,6 +468,7 @@ impl SettingsWindow {
             permissions_slot: ConfigLoadSlot::default(),
             session_modes_slot: ConfigLoadSlot::default(),
             budget_slot: ConfigLoadSlot::default(),
+            budget_draft_config: None,
             budget_range: crate::pi_config::budget::BudgetTimeRange::CurrentCycle,
             budget_dimension: crate::pi_config::budget::BreakdownDimension::Provider,
             budget_metric: tabs::usage_budget::BudgetMetricMode::Cost,
@@ -2222,11 +2226,26 @@ impl SettingsWindow {
     }
 
     pub fn current_budget_config(&self) -> Option<crate::pi_config::budget::BudgetConfig> {
-        self.budget_slot
-            .value
-            .as_ref()
-            .and_then(|res| res.as_ref().ok())
-            .and_then(|snap| snap.saved_config.clone())
+        self.budget_draft_config.clone().or_else(|| {
+            self.budget_slot
+                .value
+                .as_ref()
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|snap| snap.saved_config.clone())
+        })
+    }
+
+    /// Serializes rapid consecutive policy clicks through an optimistic draft
+    /// config so toggling two switches quickly never loses the first edit.
+    pub fn mutate_budget_config(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut crate::pi_config::budget::BudgetConfig),
+    ) {
+        let mut next = self.current_budget_config().unwrap_or_default();
+        mutate(&mut next);
+        self.budget_draft_config = Some(next.clone());
+        self.save_budget_config_async(next, cx);
     }
 
     pub fn load_budget_async(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -2292,7 +2311,11 @@ impl SettingsWindow {
                     }
                 }
                 if res.is_ok() {
-                    let _ = this.budget_slot.finish(token, cache_key, res);
+                    if this.budget_slot.finish(token, cache_key, res) {
+                        this.budget_draft_config = None;
+                    }
+                } else if token == this.budget_slot.generation {
+                    this.budget_draft_config = None;
                 }
                 cx.notify();
             });
@@ -2334,6 +2357,7 @@ impl SettingsWindow {
     pub fn open_budget_rule_editor(
         &mut self,
         provider: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let existing_cfg = self.current_budget_config();
@@ -2342,11 +2366,16 @@ impl SettingsWindow {
             (Some(p), Some(cfg)) if !p.is_empty() => cfg.providers.get(p),
             _ => None,
         };
-        self.budget_rule_editor = Some(tabs::usage_budget::BudgetRuleEditorState::open(
-            provider,
-            existing_rule,
-            cx,
-        ));
+        let tz = existing_cfg.as_ref().and_then(|c| c.timezone.as_deref());
+        let editor =
+            tabs::usage_budget::BudgetRuleEditorState::open(provider, existing_rule, tz, cx);
+        let focus = if editor.is_provider_rule {
+            editor.provider_input.read(cx).focus_handle(cx)
+        } else {
+            editor.limit_usd_input.read(cx).focus_handle(cx)
+        };
+        self.budget_rule_editor = Some(editor);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -2405,13 +2434,17 @@ impl SettingsWindow {
         &mut self,
         provider: Option<String>,
         current_effective_usd: f64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.budget_sync_modal = Some(tabs::usage_budget::BudgetSyncModalState::open(
+        let modal = tabs::usage_budget::BudgetSyncModalState::open(
             provider,
             current_effective_usd,
             cx,
-        ));
+        );
+        let focus = modal.actual_usd_input.read(cx).focus_handle(cx);
+        self.budget_sync_modal = Some(modal);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -2706,8 +2739,13 @@ impl SettingsWindow {
     pub fn reset_color_studio_all(&mut self, cx: &mut Context<Self>) {
         self.color_studio_pending.clear();
         self.color_studio_debounce_gen = self.color_studio_debounce_gen.wrapping_add(1);
-        crate::settings::set(cx, "active_custom_theme", serde_json::Value::Null);
-        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+        crate::settings::set_many(
+            cx,
+            &[
+                ("active_custom_theme", serde_json::Value::Null),
+                ("theme_overrides", serde_json::json!({})),
+            ],
+        );
         self.sync_color_studio_inputs_from_settings(true, cx);
         cx.notify();
     }
@@ -2790,8 +2828,13 @@ impl SettingsWindow {
                         this.color_studio_save_open = false;
                         this.color_studio_save_name_input
                             .update(cx, |input, cx| input.set_text("", cx));
-                        crate::settings::set(cx, "active_custom_theme", serde_json::json!(slug));
-                        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+                        crate::settings::set_many(
+                            cx,
+                            &[
+                                ("active_custom_theme", serde_json::json!(slug)),
+                                ("theme_overrides", serde_json::json!({})),
+                            ],
+                        );
                         this.notice =
                             Some((t!("settings-studio-saved-notice", name = name), Color::Success));
                         this.sync_color_studio_inputs_from_settings(true, cx);
@@ -2867,8 +2910,13 @@ impl SettingsWindow {
                 match res {
                     Ok((slug, name, list)) => {
                         this.custom_themes_cache = list;
-                        crate::settings::set(cx, "active_custom_theme", serde_json::json!(slug));
-                        crate::settings::set(cx, "theme_overrides", serde_json::json!({}));
+                        crate::settings::set_many(
+                            cx,
+                            &[
+                                ("active_custom_theme", serde_json::json!(slug)),
+                                ("theme_overrides", serde_json::json!({})),
+                            ],
+                        );
                         this.notice = Some((
                             t!("settings-studio-imported-notice", name = name),
                             Color::Success,
@@ -3430,7 +3478,33 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_file_preview(window, cx);
+        if self.preview_modal.is_some() {
+            self.close_file_preview(window, cx);
+        } else if self
+            .budget_sync_modal
+            .as_ref()
+            .is_some_and(|modal| !modal.running)
+        {
+            self.budget_sync_modal = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.budget_rule_editor.is_some() {
+            self.budget_rule_editor = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.mcp_editor.is_some() {
+            self.mcp_editor = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.new_skill_editor.is_some() {
+            self.new_skill_editor = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.custom_provider_editor.is_some() {
+            self.custom_provider_editor = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
     }
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

@@ -146,8 +146,13 @@ fn render_preset_card(
         .hover(|style| style.bg(colors.ghost_element_hover))
         .on_click(move |_, _, cx| {
             let next = BuiltinTheme { preset: id, mode }.setting();
-            settings::set(cx, "active_custom_theme", serde_json::Value::Null);
-            settings::set(cx, "theme", json!(next));
+            settings::set_many(
+                cx,
+                &[
+                    ("active_custom_theme", serde_json::Value::Null),
+                    ("theme", json!(next)),
+                ],
+            );
         })
         .child(preview)
         .child(

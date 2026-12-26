@@ -5,7 +5,7 @@
 
 use gpui::{AnyElement, App, Context, ElementId, FontWeight, div, prelude::*, px, rgba};
 use gpuicn::badge::{Badge, BadgeVariant};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::settings::{self, BuiltinTheme, Settings};
 use crate::settings_ui::SettingsWindow;
@@ -25,149 +25,72 @@ pub enum ColorTokenGroup {
     Terminal,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ColorTokenSpec {
     pub key: &'static str,
-    pub label: &'static str,
+    pub label: fn() -> String,
     pub group: ColorTokenGroup,
 }
 
+fn tok_accent() -> String { t!("settings-studio-tok-accent") }
+fn tok_background() -> String { t!("settings-studio-tok-background") }
+fn tok_surface() -> String { t!("settings-studio-tok-surface") }
+fn tok_foreground() -> String { t!("settings-studio-tok-foreground") }
+fn tok_user_bubble() -> String { t!("settings-studio-tok-user-bubble") }
+fn tok_diff_added() -> String { t!("settings-studio-tok-diff-added") }
+fn tok_diff_removed() -> String { t!("settings-studio-tok-diff-removed") }
+fn tok_md_heading() -> String { t!("settings-studio-tok-md-heading") }
+fn tok_md_link() -> String { t!("settings-studio-tok-md-link") }
+fn tok_md_code() -> String { t!("settings-studio-tok-md-code") }
+fn tok_md_code_bg() -> String { t!("settings-studio-tok-md-code-bg") }
+fn tok_md_quote() -> String { t!("settings-studio-tok-md-quote") }
+fn tok_md_quote_border() -> String { t!("settings-studio-tok-md-quote-border") }
+fn tok_md_hr() -> String { t!("settings-studio-tok-md-hr") }
+fn tok_md_list_bullet() -> String { t!("settings-studio-tok-md-list-bullet") }
+fn tok_syntax_keyword() -> String { t!("settings-studio-tok-syntax-keyword") }
+fn tok_syntax_type() -> String { t!("settings-studio-tok-syntax-type") }
+fn tok_syntax_string() -> String { t!("settings-studio-tok-syntax-string") }
+fn tok_syntax_number() -> String { t!("settings-studio-tok-syntax-number") }
+fn tok_syntax_comment() -> String { t!("settings-studio-tok-syntax-comment") }
+fn tok_syntax_function() -> String { t!("settings-studio-tok-syntax-function") }
+fn tok_syntax_attribute() -> String { t!("settings-studio-tok-syntax-attribute") }
+fn tok_syntax_variable() -> String { t!("settings-studio-tok-syntax-variable") }
+fn tok_term_bg() -> String { t!("settings-studio-tok-term-bg") }
+fn tok_term_fg() -> String { t!("settings-studio-tok-term-fg") }
+fn tok_term_cursor() -> String { t!("settings-studio-tok-term-cursor") }
+
 pub const STUDIO_TOKENS: &[ColorTokenSpec] = &[
     // Core 4
-    ColorTokenSpec {
-        key: "accent",
-        label: "Accent",
-        group: ColorTokenGroup::Core,
-    },
-    ColorTokenSpec {
-        key: "background",
-        label: "Canvas Background",
-        group: ColorTokenGroup::Core,
-    },
-    ColorTokenSpec {
-        key: "surface",
-        label: "Surface & Cards",
-        group: ColorTokenGroup::Core,
-    },
-    ColorTokenSpec {
-        key: "foreground",
-        label: "Primary Text",
-        group: ColorTokenGroup::Core,
-    },
+    ColorTokenSpec { key: "accent", label: tok_accent, group: ColorTokenGroup::Core },
+    ColorTokenSpec { key: "background", label: tok_background, group: ColorTokenGroup::Core },
+    ColorTokenSpec { key: "surface", label: tok_surface, group: ColorTokenGroup::Core },
+    ColorTokenSpec { key: "foreground", label: tok_foreground, group: ColorTokenGroup::Core },
     // Chat & Diff (3)
-    ColorTokenSpec {
-        key: "userBubble",
-        label: "User Bubble",
-        group: ColorTokenGroup::ChatDiff,
-    },
-    ColorTokenSpec {
-        key: "diffAdded",
-        label: "Diff Added",
-        group: ColorTokenGroup::ChatDiff,
-    },
-    ColorTokenSpec {
-        key: "diffRemoved",
-        label: "Diff Removed",
-        group: ColorTokenGroup::ChatDiff,
-    },
+    ColorTokenSpec { key: "userBubble", label: tok_user_bubble, group: ColorTokenGroup::ChatDiff },
+    ColorTokenSpec { key: "diffAdded", label: tok_diff_added, group: ColorTokenGroup::ChatDiff },
+    ColorTokenSpec { key: "diffRemoved", label: tok_diff_removed, group: ColorTokenGroup::ChatDiff },
     // Markdown (8)
-    ColorTokenSpec {
-        key: "mdHeading",
-        label: "MD Heading",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdLink",
-        label: "MD Link",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdCode",
-        label: "MD Inline Code",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdCodeBg",
-        label: "MD Code Bg",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdQuote",
-        label: "MD Quote",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdQuoteBorder",
-        label: "MD Quote Border",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdHr",
-        label: "MD Divider",
-        group: ColorTokenGroup::Markdown,
-    },
-    ColorTokenSpec {
-        key: "mdListBullet",
-        label: "MD List Bullet",
-        group: ColorTokenGroup::Markdown,
-    },
+    ColorTokenSpec { key: "mdHeading", label: tok_md_heading, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdLink", label: tok_md_link, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdCode", label: tok_md_code, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdCodeBg", label: tok_md_code_bg, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdQuote", label: tok_md_quote, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdQuoteBorder", label: tok_md_quote_border, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdHr", label: tok_md_hr, group: ColorTokenGroup::Markdown },
+    ColorTokenSpec { key: "mdListBullet", label: tok_md_list_bullet, group: ColorTokenGroup::Markdown },
     // Syntax (8)
-    ColorTokenSpec {
-        key: "syntaxKeyword",
-        label: "Keyword",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxType",
-        label: "Type",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxString",
-        label: "String",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxNumber",
-        label: "Number",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxComment",
-        label: "Comment",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxFunction",
-        label: "Function",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxAttribute",
-        label: "Attribute",
-        group: ColorTokenGroup::Syntax,
-    },
-    ColorTokenSpec {
-        key: "syntaxVariable",
-        label: "Variable",
-        group: ColorTokenGroup::Syntax,
-    },
+    ColorTokenSpec { key: "syntaxKeyword", label: tok_syntax_keyword, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxType", label: tok_syntax_type, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxString", label: tok_syntax_string, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxNumber", label: tok_syntax_number, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxComment", label: tok_syntax_comment, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxFunction", label: tok_syntax_function, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxAttribute", label: tok_syntax_attribute, group: ColorTokenGroup::Syntax },
+    ColorTokenSpec { key: "syntaxVariable", label: tok_syntax_variable, group: ColorTokenGroup::Syntax },
     // Terminal (3)
-    ColorTokenSpec {
-        key: "terminalBackground",
-        label: "Terminal Bg",
-        group: ColorTokenGroup::Terminal,
-    },
-    ColorTokenSpec {
-        key: "terminalForeground",
-        label: "Terminal Text",
-        group: ColorTokenGroup::Terminal,
-    },
-    ColorTokenSpec {
-        key: "terminalCursor",
-        label: "Terminal Cursor",
-        group: ColorTokenGroup::Terminal,
-    },
+    ColorTokenSpec { key: "terminalBackground", label: tok_term_bg, group: ColorTokenGroup::Terminal },
+    ColorTokenSpec { key: "terminalForeground", label: tok_term_fg, group: ColorTokenGroup::Terminal },
+    ColorTokenSpec { key: "terminalCursor", label: tok_term_cursor, group: ColorTokenGroup::Terminal },
 ];
 
 const ACCENT_BEADS: &[(&str, u32)] = &[
@@ -422,7 +345,7 @@ fn render_token_editor(
                 .flex_1()
                 .min_w(px(0.))
                 .gap(px(1.))
-                .child(Label::new(spec.label).size(LabelSize::XSmall).truncate())
+                .child(Label::new((spec.label)()).size(LabelSize::XSmall).truncate())
                 .child(
                     Label::new(key)
                         .size(LabelSize::XSmall)
@@ -485,21 +408,20 @@ pub fn render(
                 .and_then(ui_theme::load_custom_theme)
         });
 
-    // Compute live preview palette: base preset + active custom + saved overrides + any in-flight valid hex text
+    // Compute live preview palette once outside the 26-token loop
+    let saved_resolved = resolve_studio_palette(
+        choice.preset,
+        active_custom.as_ref(),
+        &settings.theme_overrides,
+        dark_track,
+    );
     let mut live_overrides = settings.theme_overrides.clone();
     for spec in STUDIO_TOKENS {
         if let Some(input) = this.color_studio_hex_inputs.get(spec.key)
             && let Some((rgb, _)) = normalize_hex_input(&input.read(cx).text())
+            && rgb != saved_resolved.get(spec.key)
         {
-            let saved_resolved = resolve_studio_palette(
-                choice.preset,
-                active_custom.as_ref(),
-                &settings.theme_overrides,
-                dark_track,
-            );
-            if rgb != saved_resolved.get(spec.key) {
-                live_overrides.track_mut(dark_track).set(spec.key, Some(rgb));
-            }
+            live_overrides.track_mut(dark_track).set(spec.key, Some(rgb));
         }
     }
     let palette = resolve_studio_palette(
@@ -596,10 +518,10 @@ pub fn render(
                 .weight(FontWeight::SEMIBOLD),
         )
         .child(
-            Badge::new(format!(
-                "Text/BG {:.1}:1 {}",
-                diag.fg_bg_ratio,
-                if diag.fg_passes_aa { "AA" } else { "< 4.5" }
+            Badge::new(t!(
+                "settings-studio-wcag-text-bg",
+                ratio = format!("{:.1}", diag.fg_bg_ratio),
+                status = if diag.fg_passes_aa { "AA" } else { "< 4.5" }
             ))
             .variant(if diag.fg_passes_aa {
                 BadgeVariant::Secondary
@@ -608,10 +530,10 @@ pub fn render(
             }),
         )
         .child(
-            Badge::new(format!(
-                "Accent/BG {:.1}:1 {}",
-                diag.accent_bg_ratio,
-                if diag.accent_passes_aa { "AA" } else { "< 4.5" }
+            Badge::new(t!(
+                "settings-studio-wcag-accent-bg",
+                ratio = format!("{:.1}", diag.accent_bg_ratio),
+                status = if diag.accent_passes_aa { "AA" } else { "< 4.5" }
             ))
             .variant(if diag.accent_passes_aa {
                 BadgeVariant::Secondary
@@ -897,8 +819,13 @@ pub fn render(
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.color_studio_pending.clear();
-                        settings::set(cx, "active_custom_theme", json!(slug_apply));
-                        settings::set(cx, "theme_overrides", json!({}));
+                        settings::set_many(
+                            cx,
+                            &[
+                                ("active_custom_theme", json!(slug_apply)),
+                                ("theme_overrides", json!({})),
+                            ],
+                        );
                         this.sync_color_studio_inputs_from_settings(true, cx);
                     })),
                 )
@@ -941,9 +868,6 @@ pub fn render(
         rows.push(sem.into_any_element());
     }
     rows.push(custom_rows.into_any_element());
-
-    // Keep unused `Value` import avoided cleanly
-    let _ = Value::Null;
 
     settings_section(
         "appearance-color-studio",

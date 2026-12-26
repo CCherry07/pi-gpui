@@ -2467,6 +2467,15 @@ impl Theme {
             },
             selection_bg: rgb(pal.selection_bg).opacity(if dark { 0.72 } else { 0.55 }),
         };
+        let variable_overridden = custom
+            .and_then(|c| if dark { c.dark.syntax_variable } else { c.light.syntax_variable })
+            .or_else(|| overrides.track(dark).syntax_variable)
+            .is_some();
+        let property_color = if variable_overridden {
+            pal.syntax_variable
+        } else {
+            pal.syntax_attribute
+        };
         derived.colors.syntax = SyntaxColors::from_palette(SyntaxColors::palette(
             pal.syntax_comment,
             pal.syntax_keyword,
@@ -2477,7 +2486,7 @@ impl Theme {
             pal.syntax_number,
             pal.syntax_keyword,
             None,
-            pal.syntax_variable,
+            property_color,
             pal.syntax_type,
             pal.syntax_attribute,
         ));
@@ -2811,5 +2820,7 @@ mod tests {
         assert_eq!(derived.colors.terminal_background, rgb(0x101820));
         assert_eq!(derived.colors.terminal_foreground, rgb(0xE0F0FF));
         assert_eq!(derived.colors.terminal_cursor, rgb(0xFF44AA));
+        // Unrelated override must preserve built-in preset syntax.property == syntax.attribute
+        assert_eq!(derived.colors.syntax.property, derived.colors.syntax.attribute);
     }
 }

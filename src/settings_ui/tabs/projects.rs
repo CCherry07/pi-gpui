@@ -162,6 +162,30 @@ fn trust_label(state: TrustState) -> String {
     }
 }
 
+fn localized_scope_label(raw: &str) -> String {
+    match raw {
+        "Global" => t!("settings-scope-global"),
+        "Project" => t!("settings-scope-project"),
+        "Project (.pi)" => t!("settings-projects-scope-dot-pi"),
+        "Ancestor" => t!("settings-projects-scope-ancestor"),
+        "Catalog" => t!("settings-projects-scope-catalog"),
+        other => other.to_string(),
+    }
+}
+
+fn localized_inactive_reason(raw: &str) -> String {
+    if raw == "Shadowed by nested linked worktree" {
+        t!("settings-projects-reason-worktree-shadow")
+    } else if let Some(name) = raw.strip_prefix("Overridden by project .pi/") {
+        t!("settings-projects-reason-overridden", file = name)
+    } else if let Some(rest) = raw.strip_prefix("Project not trusted — .pi/") {
+        let name = rest.strip_suffix(" skipped").unwrap_or(rest);
+        t!("settings-projects-reason-untrusted", file = name)
+    } else {
+        raw.to_string()
+    }
+}
+
 pub fn render(
     this: &mut SettingsWindow,
     _window: &mut Window,
@@ -474,7 +498,7 @@ pub fn render(
             .into_any_element(),
     );
 
-    // Side-by-side Live ChatView ContextBudget when active session matches this project
+    // Side-by-side Live ChatView ContextBudget ONLY when active session matches the focused root
     let live_session_info = this
         .runtime
         .read(cx)
@@ -482,9 +506,7 @@ pub fn render(
         .as_ref()
         .and_then(|weak| weak.upgrade())
         .map(|chat| chat.read(cx).session_info_snapshot())
-        .filter(|info| {
-            info.workspace == snap.project_root || info.workspace == snap.focused_root
-        });
+        .filter(|info| info.workspace == snap.focused_root);
 
     if let Some(live) = live_session_info {
         let live_summary = match (live.context_tokens, live.context_window) {
@@ -590,7 +612,7 @@ pub fn render(
                                     )
                                     .child(Badge::new(kind_badge).variant(BadgeVariant::Secondary))
                                     .child(
-                                        Badge::new(item.scope_label.clone())
+                                        Badge::new(localized_scope_label(&item.scope_label))
                                             .variant(BadgeVariant::Outline),
                                     )
                                     .when(!item.active, |el| {
@@ -600,9 +622,9 @@ pub fn render(
                                         )
                                     }),
                             )
-                            .when_some(item.inactive_reason.clone(), |el, reason| {
+                            .when_some(item.inactive_reason.as_deref(), |el, reason| {
                                 el.child(
-                                    Label::new(reason)
+                                    Label::new(localized_inactive_reason(reason))
                                         .size(LabelSize::XSmall)
                                         .color(Color::Warning),
                                 )
@@ -673,10 +695,20 @@ pub fn render(
         }
     }
 
+    let context_subtitle = if snap.focused_root != snap.project_root {
+        format!(
+            "{} → {}",
+            crate::sessions::display_path(&snap.project_root),
+            crate::sessions::display_path(&snap.focused_root)
+        )
+    } else {
+        t!("settings-projects-about")
+    };
+
     page = page.child(settings_section(
         "projects-insights",
         t!("settings-projects-context-title"),
-        Some(t!("settings-projects-about")),
+        Some(context_subtitle),
         this.highlight_section.as_deref() == Some("projects-insights"),
         ctx_rows,
         cx,

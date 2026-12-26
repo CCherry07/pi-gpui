@@ -12,7 +12,7 @@ use gpuicn::switch::Switch;
 use crate::pi::PiFlavor;
 use crate::pi_config::budget::{
     BreakdownDimension, BreakdownRow, BudgetConfigState, BudgetRule, BudgetTimeRange,
-    RuleSpendCard, TokenBreakdown, UnpricedPolicy, WindowDuration, WindowRule,
+    RuleSpendCard, TokenBreakdown, UnpricedPolicy, WindowDuration, WindowRule, today_in_timezone,
 };
 use crate::settings_ui::SettingsWindow;
 use crate::settings_ui::components::{settings_pi_rs_only_banner, settings_row, settings_section};
@@ -104,10 +104,11 @@ impl BudgetRuleEditorState {
     pub fn open(
         provider: Option<String>,
         existing: Option<&BudgetRule>,
+        timezone: Option<&str>,
         cx: &mut App,
     ) -> Self {
         let is_provider_rule = provider.is_some();
-        let (default_start, default_end) = current_month_date_bounds(Local::now().date_naive());
+        let (default_start, default_end) = current_month_date_bounds(today_in_timezone(timezone));
         let provider_initial = provider.clone().unwrap_or_default();
         let start_initial = existing
             .map(|r| r.start.clone())
@@ -463,8 +464,13 @@ fn render_rule_card(
                     .size(ButtonSize::Compact)
                     .disabled(!sync_enabled)
                     .style(ButtonStyle::Subtle)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_budget_sync_modal(provider_for_sync.clone(), effective_usd, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_budget_sync_modal(
+                            provider_for_sync.clone(),
+                            effective_usd,
+                            window,
+                            cx,
+                        );
                     })),
                 )
                 .child(
@@ -474,8 +480,8 @@ fn render_rule_card(
                     )
                     .size(ButtonSize::Compact)
                     .style(ButtonStyle::Outlined)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_budget_rule_editor(provider_for_edit.clone(), cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_budget_rule_editor(provider_for_edit.clone(), window, cx);
                     })),
                 )
                 .child(
@@ -1015,8 +1021,8 @@ pub fn render(
                             )
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_budget_rule_editor(None, cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_budget_rule_editor(None, window, cx);
                             })),
                         )
                         .child(
@@ -1027,11 +1033,9 @@ pub fn render(
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Outlined)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let mut cfg = this
-                                    .current_budget_config()
-                                    .unwrap_or_default();
-                                cfg.track_usage = true;
-                                this.save_budget_config_async(cfg, cx);
+                                this.mutate_budget_config(cx, |cfg| {
+                                    cfg.track_usage = true;
+                                });
                             })),
                         ),
                 )
@@ -1066,8 +1070,8 @@ pub fn render(
                                 )
                                 .size(ButtonSize::Compact)
                                 .style(ButtonStyle::Outlined)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_budget_rule_editor(None, cx);
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_budget_rule_editor(None, window, cx);
                                 })),
                             ),
                     )
@@ -1249,18 +1253,19 @@ pub fn render(
 
     // Section 3: Rules & Policy controls (disabled while config is corrupt until reset)
     let config_corrupt = matches!(snapshot.config_state, BudgetConfigState::ConfigError(_));
-    let active_cfg = snapshot.saved_config.clone().unwrap_or_default();
+    let active_cfg = this
+        .budget_draft_config
+        .clone()
+        .or_else(|| snapshot.saved_config.clone())
+        .unwrap_or_default();
     let has_rules = active_cfg.has_rules();
 
     let entity_track = cx.entity().clone();
-    let cfg_track = active_cfg.clone();
     let entity_gate = cx.entity().clone();
-    let cfg_gate = active_cfg.clone();
 
     let warn_pills = h_flex().gap(px(4.)).items_center().flex_wrap().children(
         WARN_PRESETS.into_iter().enumerate().map(|(idx, pct)| {
             let selected = (active_cfg.warn_at - pct).abs() < 0.005;
-            let cfg_clone = active_cfg.clone();
             Button::new(
                 ElementId::Name(format!("budget-warn-{idx}").into()),
                 format!("{}%", (pct * 100.0).round() as u32),
@@ -1273,9 +1278,9 @@ pub fn render(
                 ButtonStyle::Subtle
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let mut next = cfg_clone.clone();
-                next.warn_at = pct;
-                this.save_budget_config_async(next, cx);
+                this.mutate_budget_config(cx, |cfg| {
+                    cfg.warn_at = pct;
+                });
             }))
         }),
     );
@@ -1286,7 +1291,6 @@ pub fn render(
             .enumerate()
             .map(|(idx, (label, tz_val))| {
                 let selected = active_cfg.timezone.as_deref() == tz_val;
-                let cfg_clone = active_cfg.clone();
                 Button::new(
                     ElementId::Name(format!("budget-tz-{idx}").into()),
                     label,
@@ -1299,9 +1303,9 @@ pub fn render(
                     ButtonStyle::Subtle
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut next = cfg_clone.clone();
-                    next.timezone = tz_val.map(str::to_string);
-                    this.save_budget_config_async(next, cx);
+                    this.mutate_budget_config(cx, |cfg| {
+                        cfg.timezone = tz_val.map(str::to_string);
+                    });
                 }))
             }),
     );
@@ -1316,7 +1320,6 @@ pub fn render(
         .enumerate()
         .map(|(idx, (policy, label))| {
             let selected = active_cfg.unpriced_models == policy;
-            let cfg_clone = active_cfg.clone();
             Button::new(
                 ElementId::Name(format!("budget-unpriced-{idx}").into()),
                 label,
@@ -1329,9 +1332,9 @@ pub fn render(
                 ButtonStyle::Subtle
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let mut next = cfg_clone.clone();
-                next.unpriced_models = policy;
-                this.save_budget_config_async(next, cx);
+                this.mutate_budget_config(cx, |cfg| {
+                    cfg.unpriced_models = policy;
+                });
             }))
         }),
     );
@@ -1355,10 +1358,11 @@ pub fn render(
                     .checked(active_cfg.track_usage || (active_cfg.enabled && has_rules))
                     .disabled(config_corrupt)
                     .on_change(move |next, _, cx| {
-                        let mut updated = cfg_track.clone();
-                        updated.track_usage = *next;
+                        let enabled_track = *next;
                         entity_track.update(cx, |this, cx| {
-                            this.save_budget_config_async(updated, cx);
+                            this.mutate_budget_config(cx, |cfg| {
+                                cfg.track_usage = enabled_track;
+                            });
                         });
                     })
                     .into_any_element(),
@@ -1374,10 +1378,11 @@ pub fn render(
                     .checked(active_cfg.enabled && has_rules)
                     .disabled(config_corrupt || !has_rules)
                     .on_change(move |next, _, cx| {
-                        let mut updated = cfg_gate.clone();
-                        updated.enabled = *next;
+                        let enabled_gate = *next;
                         entity_gate.update(cx, |this, cx| {
-                            this.save_budget_config_async(updated, cx);
+                            this.mutate_budget_config(cx, |cfg| {
+                                cfg.enabled = enabled_gate;
+                            });
                         });
                     })
                     .into_any_element(),
@@ -1407,8 +1412,8 @@ pub fn render(
                         .size(ButtonSize::Compact)
                         .disabled(config_corrupt)
                         .style(ButtonStyle::Outlined)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_budget_rule_editor(None, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_budget_rule_editor(None, window, cx);
                         })),
                 )
                 .child(
@@ -1416,8 +1421,8 @@ pub fn render(
                         .size(ButtonSize::Compact)
                         .disabled(config_corrupt)
                         .style(ButtonStyle::Outlined)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_budget_rule_editor(Some(String::new()), cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_budget_rule_editor(Some(String::new()), window, cx);
                         })),
                 )
                 .into_any_element(),
@@ -1443,8 +1448,8 @@ pub fn render(
                 .size(ButtonSize::Compact)
                 .disabled(!can_sync_invoice(&snapshot.config_state))
                 .style(ButtonStyle::Tinted(TintColor::Accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_budget_sync_modal(None, global_effective, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_budget_sync_modal(None, global_effective, window, cx);
                 }))
                 .into_any_element(),
         ),
@@ -1609,9 +1614,12 @@ pub fn render_rule_editor_modal(
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Outlined)
                             .on_click(cx.listener(|this, _, _, cx| {
+                                let tz = this
+                                    .current_budget_config()
+                                    .and_then(|c| c.timezone);
+                                let (start, end) =
+                                    current_month_date_bounds(today_in_timezone(tz.as_deref()));
                                 if let Some(ed) = &this.budget_rule_editor {
-                                    let (start, end) =
-                                        current_month_date_bounds(Local::now().date_naive());
                                     ed.start_input.update(cx, |i, cx| i.set_text(start, cx));
                                     ed.end_input.update(cx, |i, cx| i.set_text(end, cx));
                                     cx.notify();

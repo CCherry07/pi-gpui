@@ -1159,15 +1159,32 @@ pub fn apply_theme_for(appearance: gpui::WindowAppearance, cx: &mut App) {
 /// Writes one setting into the file, keeping the rest of it as it is, and
 /// applies it right away.
 pub fn set(cx: &mut App, key: &str, value: Value) {
+    set_many(cx, &[(key, value)]);
+}
+
+/// Atomically patches multiple top-level JSONC keys in a single disk write and
+/// single theme/window refresh, preserving all comments and trailing commas.
+pub fn set_many(cx: &mut App, pairs: &[(&str, Value)]) {
+    if pairs.is_empty() {
+        return;
+    }
     let path = cx.global::<SettingsFile>().path.clone();
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_FILE.to_string());
-    let updated = set_top_level_value(&text, key, &value);
+    let updated = set_many_top_level_values(&text, pairs);
     if let Err(error) = std::fs::write(&path, updated) {
         cx.global_mut::<SettingsFile>().error = Some(t!("settings-could-not-save", error = error));
         cx.refresh_windows();
         return;
     }
     reload_if_changed(cx);
+}
+
+fn set_many_top_level_values(text: &str, pairs: &[(&str, Value)]) -> String {
+    let mut current = text.to_string();
+    for (key, value) in pairs {
+        current = set_top_level_value(&current, key, value);
+    }
+    current
 }
 
 fn parse(text: &str) -> Result<Settings, String> {
@@ -1884,5 +1901,18 @@ mod tests {
         assert_eq!(parsed.theme_overrides.light.background, None); // invalid hex ignored per-field
         assert_eq!(parsed.theme_overrides.dark.accent, Some(0xFF55AA));
         assert_eq!(parsed.theme_overrides.dark.user_bubble, Some(0x1A2B3C));
+
+        // Batched `set_many_top_level_values` updates both keys in one pass while keeping comments
+        let batched = set_many_top_level_values(
+            &updated,
+            &[
+                ("active_custom_theme", Value::Null),
+                ("theme_overrides", json!({})),
+            ],
+        );
+        assert!(batched.contains("// preserve custom studio comment"));
+        let reparsed = parse(&batched).unwrap();
+        assert_eq!(reparsed.active_custom_theme, None);
+        assert!(reparsed.theme_overrides.is_empty());
     }
 }
