@@ -1363,6 +1363,14 @@ impl HubView {
                 window.activate_window();
                 cx.activate(true);
             }
+            HubCommand::OpenSession {
+                workspace,
+                session_path,
+            } => {
+                self.open_session(&workspace, session_path, cx);
+                window.activate_window();
+                cx.activate(true);
+            }
             HubCommand::ReconnectMachine(host) => {
                 crate::machine::get(&host).retry();
             }

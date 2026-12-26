@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod modes;
 pub mod permissions;
 pub mod plugins;
+pub mod project_insights;
 pub mod providers;
 pub mod skills;
 

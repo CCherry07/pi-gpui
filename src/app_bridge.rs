@@ -282,6 +282,10 @@ pub enum HubCommand {
         path: PathBuf,
         line: Option<u32>,
     },
+    OpenSession {
+        workspace: PathBuf,
+        session_path: PathBuf,
+    },
     ReconnectMachine(String),
     RestoreHiddenSessions,
     NotifyProvidersChanged(SetupKey),
