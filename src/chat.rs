@@ -16,7 +16,7 @@ pub(crate) mod mention;
 mod minimap;
 mod narrator;
 mod overlays;
-mod permissions;
+pub mod permissions;
 mod plugin_form;
 mod plugin_prompt;
 mod plugin_view;
@@ -29,10 +29,10 @@ mod tray;
 mod tree;
 mod usage;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -64,6 +64,7 @@ actions!(
     chat,
     [
         Submit,
+        SubmitMod,
         FollowUp,
         CancelRun,
         PauseRun,
@@ -127,9 +128,94 @@ const ROW_GROUP: &str = "chat-row";
 const TOOL_OUTPUT_PREVIEW_LINES: usize = 12;
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 2_000;
 
+const RPC_LOG_CAPACITY: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RpcDirection {
+    In,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RpcPayloadEntry {
+    pub at_ms: i64,
+    pub direction: RpcDirection,
+    pub session: String,
+    pub payload: String,
+}
+
+/// Bounded 200-entry in-memory ring buffer for live JSON-RPC payloads, gated
+/// on `Settings::record_rpc_payloads`.
+#[derive(Default)]
+pub struct RpcPayloadLog {
+    entries: VecDeque<RpcPayloadEntry>,
+}
+
+static RPC_RECORDING: AtomicBool = AtomicBool::new(false);
+static GLOBAL_RPC_LOG: LazyLock<RwLock<RpcPayloadLog>> =
+    LazyLock::new(|| RwLock::new(RpcPayloadLog::default()));
+
+impl RpcPayloadLog {
+    pub fn push(&mut self, direction: RpcDirection, session: impl Into<String>, payload: String) {
+        if self.entries.len() >= RPC_LOG_CAPACITY {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(RpcPayloadEntry {
+            at_ms: now_ms(),
+            direction,
+            session: session.into(),
+            payload,
+        });
+    }
+
+    pub fn entries(&self) -> &VecDeque<RpcPayloadEntry> {
+        &self.entries
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn set_recording(enabled: bool) {
+        RPC_RECORDING.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_recording() -> bool {
+        RPC_RECORDING.load(Ordering::Relaxed)
+    }
+
+    pub fn record_global(direction: RpcDirection, session: &str, value: &Value) {
+        if !Self::is_recording() {
+            return;
+        }
+        let mut rendered = value.to_string();
+        if rendered.len() > 4096 {
+            rendered.truncate(4096);
+            rendered.push('…');
+        }
+        if let Ok(mut guard) = GLOBAL_RPC_LOG.write() {
+            guard.push(direction, session, rendered);
+        }
+    }
+
+    pub fn snapshot() -> Vec<RpcPayloadEntry> {
+        GLOBAL_RPC_LOG
+            .read()
+            .map(|guard| guard.entries.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_global() {
+        if let Ok(mut guard) = GLOBAL_RPC_LOG.write() {
+            guard.clear();
+        }
+    }
+}
+
 pub fn bind_keys(cx: &mut App) {
     let bindings = [
         KeyBinding::new("enter", Submit, Some(text_input::KEY_CONTEXT)),
+        crate::keys::key_binding("cmd-enter", SubmitMod, Some(text_input::KEY_CONTEXT), cx),
         KeyBinding::new("alt-enter", FollowUp, Some(text_input::KEY_CONTEXT)),
         KeyBinding::new("escape", CancelRun, Some(KEY_CONTEXT)),
         crate::keys::key_binding("alt-cmd-p", PauseRun, Some(KEY_CONTEXT), cx),
@@ -928,8 +1014,11 @@ pub struct ChatView {
     /// Native `pi-rs` capabilities and runtime state from `get_state`.
     capabilities: Capabilities,
     permission_mode: Option<String>,
+    permission_rules: crate::pi_config::permissions::PermissionRuleSet,
     #[allow(dead_code)]
     permission_rule_count: usize,
+    session_modes: crate::pi_config::modes::AgentModes,
+    workspace_preset_name: Option<String>,
     pending_permissions: Vec<permissions::PermissionRequest>,
     permission_picker_open: bool,
     permission_picker_closed_at: Option<Instant>,
@@ -1158,6 +1247,9 @@ impl ChatView {
                 }
             }),
         ];
+        let prefers_worktree_on_first_send = !remote_path::is_remote(&workspace)
+            && crate::settings::Settings::get(cx).default_workspace_mode
+                == crate::settings::WorkspaceMode::Worktree;
         let mut this = Self {
             role,
             handle,
@@ -1255,7 +1347,10 @@ impl ChatView {
             running: false,
             capabilities: Capabilities::default(),
             permission_mode: None,
+            permission_rules: crate::pi_config::permissions::PermissionRuleSet::default(),
             permission_rule_count: 0,
+            session_modes: crate::pi_config::modes::AgentModes::default(),
+            workspace_preset_name: None,
             pending_permissions: Vec::new(),
             permission_picker_open: false,
             permission_picker_closed_at: None,
@@ -1285,7 +1380,7 @@ impl ChatView {
             _git_context_task: Task::ready(()),
             project_picker_open: false,
             branch_picker_open: false,
-            prefers_worktree_on_first_send: false,
+            prefers_worktree_on_first_send,
             promoting_worktree: false,
             pending_first_send: None,
             extra_launch_args: Vec::new(),
@@ -1970,7 +2065,142 @@ impl ChatView {
         if let Some(object) = command.as_object_mut() {
             object.insert("id".into(), json!(id));
         }
+        RpcPayloadLog::record_global(RpcDirection::Out, &self.handle, &command);
         process.send(command).map(|()| id)
+    }
+
+    pub fn workspace_path(&self) -> &Path {
+        &self.workspace
+    }
+
+    pub fn is_ready(&self) -> bool {
+        matches!(self.connection, Connection::Ready(_))
+    }
+
+    pub fn permission_mode(&self) -> permissions::PermissionMode {
+        self.current_permission_mode()
+    }
+
+    pub fn permission_rules(&self) -> &crate::pi_config::permissions::PermissionRuleSet {
+        &self.permission_rules
+    }
+
+    pub fn supports_permissions(&self) -> bool {
+        self.capabilities.permissions || self.permission_mode.is_some()
+    }
+
+    pub fn apply_permission_mode(
+        &mut self,
+        mode: permissions::PermissionMode,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let wire = mode.as_wire();
+        self.permission_mode = Some(wire.to_string());
+        if mode != permissions::PermissionMode::Plan {
+            self.plan_ready = false;
+        }
+        let result = self
+            .send(json!({
+                "type": "set_permission_mode",
+                "mode": wire,
+            }))
+            .map(drop);
+        cx.notify();
+        result
+    }
+
+    pub fn refresh_permission_rules(&mut self, cx: &mut Context<Self>) {
+        let _ = self.send(json!({ "type": "get_permission_rules" }));
+        cx.notify();
+    }
+
+    pub fn apply_permission_rule(
+        &mut self,
+        add: bool,
+        bucket: crate::pi_config::permissions::PermissionRuleBucket,
+        rule: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let cmd_type = if add {
+            "add_permission_rule"
+        } else {
+            "remove_permission_rule"
+        };
+        let result = self
+            .send(json!({
+                "type": cmd_type,
+                "bucket": bucket.key(),
+                "action": bucket.key(),
+                "rule": rule,
+            }))
+            .map(drop);
+        if result.is_ok() {
+            let target = match bucket {
+                crate::pi_config::permissions::PermissionRuleBucket::Deny => {
+                    &mut self.permission_rules.deny
+                }
+                crate::pi_config::permissions::PermissionRuleBucket::Ask => {
+                    &mut self.permission_rules.ask
+                }
+                crate::pi_config::permissions::PermissionRuleBucket::Allow => {
+                    &mut self.permission_rules.allow
+                }
+            };
+            if add {
+                if !target.iter().any(|existing| existing == rule) {
+                    target.push(rule.to_string());
+                }
+            } else {
+                target.retain(|existing| existing != rule);
+            }
+            self.permission_rule_count = self.permission_rules.deny.len()
+                + self.permission_rules.ask.len()
+                + self.permission_rules.allow.len();
+        }
+        cx.notify();
+        result
+    }
+
+    pub fn session_modes(&self) -> &crate::pi_config::modes::AgentModes {
+        &self.session_modes
+    }
+
+    pub fn apply_session_mode(
+        &mut self,
+        modes: &crate::pi_config::modes::AgentModes,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.session_modes = modes.clone();
+        self.send(json!({
+            "type": "set_steering_mode",
+            "mode": modes.steering_mode.as_wire(),
+        }))?;
+        self.send(json!({
+            "type": "set_follow_up_mode",
+            "mode": modes.follow_up_mode.as_wire(),
+        }))?;
+        self.send(json!({
+            "type": "set_auto_compaction",
+            "enabled": modes.compaction_enabled,
+        }))?;
+        self.send(json!({
+            "type": "set_auto_retry",
+            "enabled": modes.retry_enabled,
+        }))?;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn available_models_snapshot(&self) -> Vec<(String, String, String)> {
+        self.available_models
+            .iter()
+            .flatten()
+            .map(|m| (m.provider.to_string(), m.id.to_string(), m.name.to_string()))
+            .collect()
+    }
+
+    pub fn workspace_preset_name(&self) -> Option<&str> {
+        self.workspace_preset_name.as_deref()
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
@@ -1992,6 +2222,25 @@ impl ChatView {
             self.accept_github_ref(index, cx);
             return;
         }
+        if crate::settings::Settings::get(cx).send_key == crate::settings::SendKey::ModReturn {
+            self.composer
+                .update(cx, |composer, cx| composer.insert_text("\n", false, false, cx));
+            return;
+        }
+        self.submit_composer(window, cx);
+    }
+
+    fn submit_mod(&mut self, _: &SubmitMod, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            let text = self.composer.read(cx).submit_text();
+            if self.submit_to_dialog(&text, cx) {
+                return;
+            }
+        }
+        self.submit_composer(window, cx);
+    }
+
+    pub(super) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Chips for pasted files and images become their paths here.
         let text = self.composer.read(cx).submit_text();
         let message = text.trim();
@@ -2473,6 +2722,10 @@ impl ChatView {
     }
 
     fn apply_record(&mut self, record: &Value, changed: &mut Vec<usize>, cx: &mut Context<Self>) {
+        if crate::settings::Settings::get(cx).record_rpc_payloads {
+            RpcPayloadLog::set_recording(true);
+            RpcPayloadLog::record_global(RpcDirection::In, &self.handle, record);
+        }
         let record_type = record["type"].as_str().unwrap_or_default();
         if self.catching_up
             && (record_type.starts_with("message_") || record_type.starts_with("tool_execution_"))
@@ -2519,6 +2772,13 @@ impl ChatView {
                 let aborted = record["aborted"].as_bool() == Some(true);
                 if aborted {
                     self.push_notice(Tone::Warning, t!("chat-run-stopped"));
+                } else if self.role == ChatRole::Main
+                    && crate::settings::Settings::get(cx).notifications_enabled
+                {
+                    crate::platform::send_desktop_notification(
+                        &self.project_display_name(),
+                        &t!("notif-turn-complete"),
+                    );
                 }
                 if aborted || self.is_suspended {
                     self.send_all([json!({ "type": "get_state" })]);
@@ -2783,6 +3043,12 @@ impl ChatView {
                         .iter()
                         .any(|existing| existing.id == req.id)
                 {
+                    if crate::settings::Settings::get(cx).notifications_enabled {
+                        crate::platform::send_desktop_notification(
+                            &self.project_display_name(),
+                            &t!("notif-permission-needed", tool = req.tool_name),
+                        );
+                    }
                     self.pending_permissions.push(req);
                 }
             }
@@ -2894,13 +3160,49 @@ impl ChatView {
                     self.permission_mode = Some(mode.to_string());
                 }
                 if let Some(rules) = data["permissionRules"].as_object() {
-                    let count = ["allow", "deny", "ask"]
-                        .into_iter()
-                        .filter_map(|bucket| rules.get(bucket).and_then(Value::as_array))
-                        .map(Vec::len)
-                        .sum();
-                    self.permission_rule_count = count;
+                    let extract = |key: &str| -> Vec<String> {
+                        rules
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    };
+                    self.permission_rules = crate::pi_config::permissions::PermissionRuleSet {
+                        deny: extract("deny"),
+                        ask: extract("ask"),
+                        allow: extract("allow"),
+                    };
+                    self.permission_rule_count = self.permission_rules.deny.len()
+                        + self.permission_rules.ask.len()
+                        + self.permission_rules.allow.len();
                 }
+                if let Some(mode) = data["steeringMode"]
+                    .as_str()
+                    .and_then(crate::pi_config::modes::QueueMode::from_wire)
+                {
+                    self.session_modes.steering_mode = mode;
+                }
+                if let Some(mode) = data["followUpMode"]
+                    .as_str()
+                    .and_then(crate::pi_config::modes::QueueMode::from_wire)
+                {
+                    self.session_modes.follow_up_mode = mode;
+                }
+                if let Some(enabled) = data["autoCompactionEnabled"].as_bool() {
+                    self.session_modes.compaction_enabled = enabled;
+                }
+                if let Some(enabled) = data["autoRetryEnabled"].as_bool() {
+                    self.session_modes.retry_enabled = enabled;
+                }
+                self.workspace_preset_name = data["workspacePresetName"]
+                    .as_str()
+                    .or_else(|| data["workspace"]["presetName"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 self.session_name = data["sessionName"].as_str().map(str::to_string);
                 if let Some(file) = data["sessionFile"].as_str() {
                     let file = remote_path::beside(&self.workspace, file);
@@ -2936,6 +3238,29 @@ impl ChatView {
                 if let Some(edited) = self.pending_inline_resend.take() {
                     let (sent, kept) = slash::with_skills(&edited, &self.slash_commands);
                     self.send_message(sent, kept, Vec::new(), cx);
+                }
+            }
+            "get_permission_rules" => {
+                let source = data.get("rules").unwrap_or(data);
+                if let Some(rules) = source.as_object() {
+                    let extract = |key: &str| -> Vec<String> {
+                        rules
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    };
+                    self.permission_rules = crate::pi_config::permissions::PermissionRuleSet {
+                        deny: extract("deny"),
+                        ask: extract("ask"),
+                        allow: extract("allow"),
+                    };
+                    self.permission_rule_count = self.permission_rules.deny.len()
+                        + self.permission_rules.ask.len()
+                        + self.permission_rules.allow.len();
                 }
             }
             "get_available_models" => {
@@ -5418,10 +5743,26 @@ impl ChatView {
 
         let is_user = matches!(row, Row::User { .. });
         let is_assistant = matches!(row, Row::Assistant { .. });
-        let turn_files = is_assistant
+        let (show_turn_metadata, density, gutter) = {
+            let settings = crate::settings::Settings::get(cx);
+            (
+                settings.show_turn_metadata,
+                settings.transcript_density,
+                self.effective_row_gutter(settings),
+            )
+        };
+        let turn_files = (is_assistant && show_turn_metadata)
             .then(|| self.render_turn_files_footer(index, cx))
             .flatten();
         let action_footer = self.render_row_action_footer(index, cx);
+        let row_py = match density {
+            crate::settings::TranscriptDensity::Comfortable => {
+                if is_user || is_assistant { 5. } else { 3. }
+            }
+            crate::settings::TranscriptDensity::Compact => {
+                if is_user || is_assistant { 2. } else { 1. }
+            }
+        };
 
         div()
             .id(("row", index))
@@ -5429,8 +5770,8 @@ impl ChatView {
             .w_full()
             .flex()
             .justify_center()
-            .px(self.effective_row_gutter(crate::settings::Settings::get(cx)))
-            .py(px(if is_user || is_assistant { 5. } else { 3. }))
+            .px(gutter)
+            .py(px(row_py))
             .child(
                 div()
                     .relative()
@@ -6240,6 +6581,7 @@ impl Render for ChatView {
             .on_action(cx.listener(Self::history_up))
             .on_action(cx.listener(Self::history_down))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_mod))
             .on_action(cx.listener(Self::submit_follow_up))
             .on_action(cx.listener(Self::cancel_run))
             .on_action(cx.listener(Self::pause_run))
@@ -8016,5 +8358,18 @@ mod tests {
             other => panic!("expected Worked(1) group, got {other:?}"),
         }
         assert_eq!(projected[2], folding::DisplayItem::Row(2));
+    }
+
+    #[test]
+    fn rpc_payload_log_bounds_at_200_and_clears() {
+        let mut log = RpcPayloadLog::default();
+        for i in 0..250 {
+            log.push(RpcDirection::Out, "session-1", format!("payload-{i}"));
+        }
+        assert_eq!(log.entries().len(), 200);
+        assert_eq!(log.entries().front().unwrap().payload, "payload-50");
+        assert_eq!(log.entries().back().unwrap().payload, "payload-249");
+        log.clear();
+        assert!(log.entries().is_empty());
     }
 }

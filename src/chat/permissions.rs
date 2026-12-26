@@ -9,7 +9,7 @@ use crate::trust::{self, TrustState};
 
 /// Risk-ordered permission modes exposed by `pi-rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PermissionMode {
+pub enum PermissionMode {
     Plan,
     DontAsk,
     Default,
@@ -31,11 +31,11 @@ impl PermissionMode {
     ];
 
     pub fn from_wire(value: &str) -> Option<Self> {
-        match value {
+        match crate::pi_config::permissions::normalize_mode_kebab(value)? {
             "plan" => Some(Self::Plan),
-            "dontAsk" | "dont_ask" => Some(Self::DontAsk),
+            "dont-ask" => Some(Self::DontAsk),
             "default" => Some(Self::Default),
-            "acceptEdits" | "accept_edits" => Some(Self::AcceptEdits),
+            "accept-edits" => Some(Self::AcceptEdits),
             "auto" => Some(Self::Auto),
             "bypass" => Some(Self::Bypass),
             _ => None,
@@ -45,9 +45,9 @@ impl PermissionMode {
     pub fn as_wire(self) -> &'static str {
         match self {
             Self::Plan => "plan",
-            Self::DontAsk => "dontAsk",
+            Self::DontAsk => "dont-ask",
             Self::Default => "default",
-            Self::AcceptEdits => "acceptEdits",
+            Self::AcceptEdits => "accept-edits",
             Self::Auto => "auto",
             Self::Bypass => "bypass",
         }
@@ -1416,6 +1416,36 @@ mod tests {
         }
         assert_eq!(PermissionMode::Plan.risk_level(), 0);
         assert_eq!(PermissionMode::Bypass.risk_level(), 4);
+    }
+
+    #[test]
+    fn parses_kebab_camel_and_snake_and_emits_canonical_kebab() {
+        assert_eq!(
+            PermissionMode::from_wire("accept-edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::from_wire("acceptEdits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::from_wire("accept_edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::from_wire("dont-ask"),
+            Some(PermissionMode::DontAsk)
+        );
+        assert_eq!(
+            PermissionMode::from_wire("dontAsk"),
+            Some(PermissionMode::DontAsk)
+        );
+        assert_eq!(
+            PermissionMode::from_wire("dont_ask"),
+            Some(PermissionMode::DontAsk)
+        );
+        assert_eq!(PermissionMode::AcceptEdits.as_wire(), "accept-edits");
+        assert_eq!(PermissionMode::DontAsk.as_wire(), "dont-ask");
     }
 
     #[test]

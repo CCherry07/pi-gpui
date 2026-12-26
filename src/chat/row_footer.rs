@@ -566,9 +566,16 @@ impl ChatView {
             Row::User { at, .. } | Row::Assistant { at, .. } => *at,
             _ => None,
         };
-        let speed = match row {
-            Row::Assistant { speed, .. } => self.turn_usage_summaries.get(&index).copied().or(*speed),
-            _ => None,
+        let show_meta = crate::settings::Settings::get(cx).show_turn_metadata;
+        let speed = if show_meta {
+            match row {
+                Row::Assistant { speed, .. } => {
+                    self.turn_usage_summaries.get(&index).copied().or(*speed)
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
         let fork_tooltip = if is_user {
             t!("chat-fork-from-this-message")

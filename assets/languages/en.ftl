@@ -1415,6 +1415,12 @@ settings-preset-tokyo-night-sub = Cobalt, lavender & cyan
 settings-preset-catppuccin-sub = Latte & Mocha pastel
 settings-preset-emerald-sub = Forest jade & slate
 
+## Notifications
+
+notif-turn-complete = Turn finished
+notif-permission-needed = Approval requested for { $tool }
+
+
 
 
 

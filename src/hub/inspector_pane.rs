@@ -458,7 +458,7 @@ impl HubView {
         } else {
             format!("{} {seq}", t!("panel-sidecar"))
         };
-        let linked = true;
+        let linked = crate::settings::Settings::get(cx).sidecar_link_main_context;
         let sidecar =
             cx.new(|cx| ChatView::new_sidecar(workspace, installation, plugins, linked, cx));
         let sub = cx.subscribe(&sidecar, move |this: &mut Self, view, event: &ChatEvent, cx| {

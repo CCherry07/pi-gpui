@@ -5,7 +5,36 @@
 
 use super::permissions::PermissionMode;
 use super::*;
+use crate::settings::{PostTurnActionBar, SendKey, Settings};
 use crate::trust::TrustState;
+
+/// Resolved button visibility for the post-turn action strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PostTurnBarVisibility {
+    pub visible: bool,
+    pub show_review: bool,
+    pub show_terminal: bool,
+}
+
+pub(super) fn post_turn_bar_visibility(
+    cfg: PostTurnActionBar,
+    is_local: bool,
+) -> PostTurnBarVisibility {
+    if !cfg.enabled {
+        return PostTurnBarVisibility {
+            visible: false,
+            show_review: false,
+            show_terminal: false,
+        };
+    }
+    let show_review = cfg.review_changes;
+    let show_terminal = cfg.terminal && is_local;
+    PostTurnBarVisibility {
+        visible: show_review || show_terminal,
+        show_review,
+        show_terminal,
+    }
+}
 
 /// Unresolved interrupted-run recovery state reported by `pi-rs` `get_state`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,20 +401,23 @@ impl ChatView {
             && self.current_permission_mode() == PermissionMode::Plan
     }
 
-    fn shows_post_turn_strip(&self) -> bool {
-        !self.running
+    fn shows_post_turn_strip(&self, cx: &App) -> bool {
+        let is_local = !remote_path::is_remote(&self.workspace);
+        let vis = post_turn_bar_visibility(Settings::get(cx).post_turn_action_bar, is_local);
+        vis.visible
+            && !self.running
             && !self.post_turn_files.is_empty()
             && self.dismissed_post_turn_anchor != Some(self.post_turn_anchor)
             && !self.shows_plan_ready_banner()
     }
 
-    pub(super) fn tray_collapse_policy(&self) -> TrayCollapsePolicy {
+    pub(super) fn tray_collapse_policy(&self, cx: &App) -> TrayCollapsePolicy {
         TrayCollapsePolicy {
             has_urgent: self.has_urgent_tray_prompt(),
             pending_annotations: self.pending_annotations.len(),
             queued_messages: self.steering_queue.len() + self.follow_up_queue.len(),
             shows_plan_ready: self.shows_plan_ready_banner(),
-            shows_post_turn: self.shows_post_turn_strip(),
+            shows_post_turn: self.shows_post_turn_strip(cx),
             user_expanded_secondary: self.secondary_tray_expanded,
         }
     }
@@ -399,7 +431,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = cx.theme().colors.clone();
-        let policy = self.tray_collapse_policy();
+        let policy = self.tray_collapse_policy(cx);
         let mut sections: Vec<AnyElement> = Vec::new();
 
         if let Some(approval) = self.render_permission_banner(cx) {
@@ -861,12 +893,13 @@ impl ChatView {
     }
 
     fn render_post_turn_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.shows_post_turn_strip() {
+        if !self.shows_post_turn_strip(cx) {
             return None;
         }
         let count = self.post_turn_files.len();
         let anchor = self.post_turn_anchor;
         let is_local = !remote_path::is_remote(&self.workspace);
+        let vis = post_turn_bar_visibility(Settings::get(cx).post_turn_action_bar, is_local);
         Some(
             h_flex()
                 .id("post-turn-strip")
@@ -886,15 +919,17 @@ impl ChatView {
                             .weight(FontWeight::MEDIUM),
                     ),
                 )
-                .child(
-                    Button::new("post-turn-review", t!("chat-post-turn-review"))
-                        .size(ButtonSize::Compact)
-                        .style(ButtonStyle::Filled)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(ChatEvent::ReviewChanges);
-                        })),
-                )
-                .when(is_local, |this| {
+                .when(vis.show_review, |this| {
+                    this.child(
+                        Button::new("post-turn-review", t!("chat-post-turn-review"))
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Filled)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ChatEvent::ReviewChanges);
+                            })),
+                    )
+                })
+                .when(vis.show_terminal, |this| {
                     this.child(
                         Button::new("post-turn-terminal", t!("panel-terminal"))
                             .size(ButtonSize::Compact)
@@ -1025,6 +1060,10 @@ impl ChatView {
         } else {
             let enabled = has_text && ready;
             let loading = (self.pending_prompt || self.promoting_worktree) && !self.running;
+            let send_key_hint = match Settings::get(cx).send_key {
+                SendKey::Return => "Enter",
+                SendKey::ModReturn => "⌘⏎",
+            };
             h_flex()
                 .id("primary-send")
                 .justify_center()
@@ -1043,10 +1082,10 @@ impl ChatView {
                         .active(|style| style.bg(colors.text.opacity(0.72)))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(
-                            cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx)),
+                            cx.listener(|this, _, window, cx| this.submit_composer(window, cx)),
                         )
                 })
-                .tooltip(Tooltip::with_keys(t!("chat-send"), "Enter"))
+                .tooltip(Tooltip::with_keys(t!("chat-send"), send_key_hint))
                 .child(if loading {
                     Spinner::new()
                         .size(IconSize::XSmall)
@@ -1092,7 +1131,7 @@ impl ChatView {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .tooltip(Tooltip::with_keys(t!("chat-steer-the-run"), "Enter"))
                         .on_click(
-                            cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx)),
+                            cx.listener(|this, _, window, cx| this.submit_composer(window, cx)),
                         )
                         .child(
                             gpui::svg()
@@ -1145,5 +1184,56 @@ mod tests {
         let rec = PendingRecovery::from_value(&payload).expect("recovery");
         assert_eq!(rec.summary, "Tool bash interrupted");
         assert_eq!(rec.unresolved_tools, 2);
+    }
+
+    #[test]
+    fn post_turn_bar_respects_enabled_and_per_button_flags() {
+        use crate::settings::PostTurnActionBar;
+
+        let disabled = PostTurnActionBar {
+            enabled: false,
+            review_changes: true,
+            terminal: true,
+        };
+        assert_eq!(
+            post_turn_bar_visibility(disabled, true),
+            PostTurnBarVisibility {
+                visible: false,
+                show_review: false,
+                show_terminal: false,
+            }
+        );
+
+        let review_only = PostTurnActionBar {
+            enabled: true,
+            review_changes: true,
+            terminal: false,
+        };
+        assert_eq!(
+            post_turn_bar_visibility(review_only, true),
+            PostTurnBarVisibility {
+                visible: true,
+                show_review: true,
+                show_terminal: false,
+            }
+        );
+
+        let none_enabled = PostTurnActionBar {
+            enabled: true,
+            review_changes: false,
+            terminal: false,
+        };
+        assert!(!post_turn_bar_visibility(none_enabled, true).visible);
+
+        // Remote sessions never show local Terminal button.
+        let both = PostTurnActionBar::default();
+        assert_eq!(
+            post_turn_bar_visibility(both, false),
+            PostTurnBarVisibility {
+                visible: true,
+                show_review: true,
+                show_terminal: false,
+            }
+        );
     }
 }

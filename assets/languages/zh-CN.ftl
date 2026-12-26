@@ -1278,6 +1278,12 @@ settings-preset-tokyo-night-sub = 钴蓝、薰衣草与青色
 settings-preset-catppuccin-sub = 拿铁与摩卡柔和粉彩
 settings-preset-emerald-sub = 森林翡翠与石板灰
 
+## 系统通知
+
+notif-turn-complete = 本轮对话已完成
+notif-permission-needed = { $tool } 等待你的权限审批
+
+
 
 
 

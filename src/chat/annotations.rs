@@ -294,6 +294,9 @@ impl ChatView {
     /// Compact floating capsule anchored directly above completed transcript text selection:
     /// `Annotate` · `Ask Sidecar` · `Quote` · `Copy`.
     pub(super) fn render_selection_floating_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !crate::settings::Settings::get(cx).show_selection_action_pill {
+            return None;
+        }
         let sel = self.selection.read(cx);
         if sel.is_dragging() || sel.markdown_menu().is_some() || self.quick_annotation.is_some() {
             return None;

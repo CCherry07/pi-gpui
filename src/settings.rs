@@ -1111,6 +1111,7 @@ pub fn apply_theme_for(appearance: gpui::WindowAppearance, cx: &mut App) {
         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
     );
     let settings = Settings::get(cx).clone();
+    crate::chat::RpcPayloadLog::set_recording(settings.record_rpc_payloads);
     let choice = BuiltinTheme::from_setting(&settings.theme);
     let (name, mut ui_theme) = choice.ui_theme(system_is_dark);
     ui_theme.text_scale = settings.ui_font_scale;
