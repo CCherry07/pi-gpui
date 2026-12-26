@@ -1289,16 +1289,16 @@ impl HubView {
         let hidden_sessions_count = self.hidden_sessions.len();
         let plugins = Some(self.plugins.downgrade());
         let settings = Settings::get(cx).clone();
-        let mut ordered_keys: Vec<(SetupKey, bool, Option<String>)> = vec![(None, false, None)];
+        let mut ordered_keys: Vec<(SetupKey, bool)> = vec![(None, false)];
         for s in &settings.pi_setups {
-            ordered_keys.push((Some(s.name.clone()), false, None));
+            ordered_keys.push((Some(s.name.clone()), false));
         }
         for s in &settings.remote_setups {
-            ordered_keys.push((Some(s.name.clone()), true, s.launch.host.clone()));
+            ordered_keys.push((Some(s.name.clone()), true));
         }
         let setups: Vec<crate::app_bridge::SetupRuntimeSnapshot> = ordered_keys
             .into_iter()
-            .map(|(key, is_remote, host)| {
+            .map(|(key, is_remote)| {
                 let state = self.setups.get(&key);
                 let installation = match state.map(|s| &s.installation) {
                     Some(InstallationState::Ready(inst)) => {
@@ -1312,18 +1312,13 @@ impl HubView {
                 let updates = state.map(|s| s.updates.clone()).unwrap_or_default();
                 let checking_updates = state.is_some_and(|s| s.update_check.is_running());
                 let updating = self.pi_updating.as_ref().is_some_and(|(k, _)| k == &key);
-                let machine_link = host
-                    .as_deref()
-                    .map(|h| format!("{:?}", crate::machine::get(h).link()));
                 crate::app_bridge::SetupRuntimeSnapshot {
                     key,
                     is_remote,
-                    host,
                     installation,
                     updates,
                     checking_updates,
                     updating,
-                    machine_link,
                 }
             })
             .collect();

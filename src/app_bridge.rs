@@ -239,12 +239,10 @@ pub enum SetupInstallSnapshot {
 pub struct SetupRuntimeSnapshot {
     pub key: SetupKey,
     pub is_remote: bool,
-    pub host: Option<String>,
     pub installation: SetupInstallSnapshot,
     pub updates: pi_updates::Updates,
     pub checking_updates: bool,
     pub updating: bool,
-    pub machine_link: Option<String>,
 }
 
 /// Live runtime state mirrored from `HubView` so `SettingsWindow` can observe

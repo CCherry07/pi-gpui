@@ -139,15 +139,6 @@ pub fn settings_row(
         .into_any_element()
 }
 
-/// Adaptive bar that flows horizontally on Regular/Wide and wraps on Compact.
-pub fn settings_adaptive_bar(tier: SettingsLayoutTier, children: Vec<AnyElement>) -> AnyElement {
-    let mut bar = h_flex().w_full().gap(px(8.)).items_center();
-    if tier == SettingsLayoutTier::Compact {
-        bar = bar.flex_wrap();
-    }
-    bar.children(children).into_any_element()
-}
-
 /// Banner prompting the user to reload active sessions after saving Pi config changes.
 pub fn settings_reload_banner(
     id: impl Into<ElementId>,

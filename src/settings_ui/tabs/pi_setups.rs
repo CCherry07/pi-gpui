@@ -47,16 +47,27 @@ fn flavor_badge(flavor: PiFlavor) -> (&'static str, gpuicn::badge::BadgeVariant)
     }
 }
 
-fn render_runtime_status_row(
-    key: SetupKey,
+struct RuntimeStatusMeta {
     title: String,
-    snapshot: Option<&SetupRuntimeSnapshot>,
     project_count: usize,
     agent_dir_display: String,
     env_count: usize,
     args_count: usize,
+}
+
+fn render_runtime_status_row(
+    key: SetupKey,
+    meta: RuntimeStatusMeta,
+    snapshot: Option<&SetupRuntimeSnapshot>,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
+    let RuntimeStatusMeta {
+        title,
+        project_count,
+        agent_dir_display,
+        env_count,
+        args_count,
+    } = meta;
     let colors = cx.theme().colors.clone();
     let key_id = key
         .as_deref()
@@ -305,12 +316,14 @@ pub fn render(
     let default_snap = setups_snapshots.iter().find(|s| s.key.is_none());
     local_rows.push(render_runtime_status_row(
         None,
-        t!("settings-setup-default"),
+        RuntimeStatusMeta {
+            title: t!("settings-setup-default"),
+            project_count: default_projects,
+            agent_dir_display: default_dir,
+            env_count: 0,
+            args_count: 0,
+        },
         default_snap,
-        default_projects,
-        default_dir,
-        0,
-        0,
         cx,
     ));
 
@@ -324,12 +337,14 @@ pub fn render(
             .unwrap_or_else(|| "~/.pi/agent".to_string());
         let header = render_runtime_status_row(
             Some(name.clone()),
-            name.to_string(),
+            RuntimeStatusMeta {
+                title: name.to_string(),
+                project_count: setup.projects.len(),
+                agent_dir_display: agent_display,
+                env_count: setup.launch.env.len(),
+                args_count: setup.launch.args.len(),
+            },
             snap,
-            setup.projects.len(),
-            agent_display,
-            setup.launch.env.len(),
-            setup.launch.args.len(),
             cx,
         );
 

@@ -1037,6 +1037,7 @@ impl SettingsWindow {
 
     fn close_window(&mut self, _: &CloseSettingsWindow, window: &mut Window, cx: &mut Context<Self>) {
         self.persist_bounds(window, cx);
+        AppBridge::dispatch(crate::app_bridge::HubCommand::FocusMainWindow, cx);
         window.remove_window();
     }
 
@@ -1122,6 +1123,10 @@ impl SettingsWindow {
                         .icon_size(IconSize::XSmall)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.persist_bounds(window, cx);
+                            AppBridge::dispatch(
+                                crate::app_bridge::HubCommand::FocusMainWindow,
+                                cx,
+                            );
                             window.remove_window();
                         })),
                 )
