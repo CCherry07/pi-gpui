@@ -167,12 +167,12 @@ mod tests {
         ),
         (
             "src/markdown.rs",
-            ".size(px(16.))",
+            ".size(px(14.))",
             "a task's checkbox, part of the message",
         ),
         (
             "src/markdown.rs",
-            ".size(px(12.))",
+            ".size(px(10.))",
             "the check mark in that checkbox",
         ),
         // Code text: "Code size", not the interface scale.
