@@ -44,6 +44,10 @@ pub const DEFAULT_CONTENT_WIDTH: f32 = 820.;
 /// The value of `content_max_width` that removes the limit.
 pub const CONTENT_WIDTH_FULL: &str = "full";
 
+pub const EDITOR_TAB_WIDTH_CHOICES: [u8; 3] = [2, 4, 8];
+pub const CHECKPOINT_MAX_UNTRACKED_MB_CHOICES: [u32; 4] = [1, 2, 5, 10];
+pub const DIFF_MAX_KB_CHOICES: [u32; 5] = [512, 1024, 2048, 5120, 10240];
+
 #[cfg(target_os = "macos")]
 const DEFAULT_FILE: &str = r#"// Pi Code settings.
 //
@@ -227,6 +231,27 @@ pub struct Settings {
     pub file_tabs: FileTabsPlacement,
     pub thinking_display: ThinkingDisplayMode,
     pub auto_update: AutoUpdate,
+    pub notifications_enabled: bool,
+    pub external_editor: String,
+    pub sidecar_link_main_context: bool,
+    pub show_selection_action_pill: bool,
+    pub editor_tab_width: u8,
+    pub transcript_density: TranscriptDensity,
+    pub show_turn_metadata: bool,
+    pub reduced_motion: Option<bool>,
+    pub send_key: SendKey,
+    pub post_turn_action_bar: PostTurnActionBar,
+    pub default_workspace_mode: WorkspaceMode,
+    pub worktree_checkout_submodules: bool,
+    pub checkpoint_enabled: bool,
+    pub checkpoint_max_untracked_mb: u32,
+    pub diff_ignore_whitespace: bool,
+    pub diff_show_raw_headers: bool,
+    pub diff_wrap_lines: bool,
+    pub diff_max_kb: u32,
+    pub git_executable: String,
+    pub confirm_delete_session: bool,
+    pub record_rpc_payloads: bool,
     /// Plugin settings: top-level `"<plugin id>.<key>"` values, checked
     /// against each plugin's declarations where they are used.
     pub plugin_values: serde_json::Map<String, Value>,
@@ -253,6 +278,27 @@ impl Default for Settings {
             file_tabs: FileTabsPlacement::Tabs,
             thinking_display: ThinkingDisplayMode::Summary,
             auto_update: AutoUpdate::Auto,
+            notifications_enabled: false,
+            external_editor: "auto".to_string(),
+            sidecar_link_main_context: true,
+            show_selection_action_pill: true,
+            editor_tab_width: 4,
+            transcript_density: TranscriptDensity::Comfortable,
+            show_turn_metadata: true,
+            reduced_motion: None,
+            send_key: SendKey::Return,
+            post_turn_action_bar: PostTurnActionBar::default(),
+            default_workspace_mode: WorkspaceMode::Local,
+            worktree_checkout_submodules: true,
+            checkpoint_enabled: true,
+            checkpoint_max_untracked_mb: 2,
+            diff_ignore_whitespace: false,
+            diff_show_raw_headers: false,
+            diff_wrap_lines: true,
+            diff_max_kb: 2048,
+            git_executable: String::new(),
+            confirm_delete_session: true,
+            record_rpc_payloads: false,
             plugin_values: serde_json::Map::new(),
             pi_setups: Vec::new(),
             remote_setups: Vec::new(),
@@ -331,6 +377,77 @@ impl Settings {
                 .as_str()
                 .and_then(AutoUpdate::from_setting)
                 .unwrap_or(defaults.auto_update),
+            notifications_enabled: value["notifications_enabled"]
+                .as_bool()
+                .unwrap_or(defaults.notifications_enabled),
+            external_editor: value["external_editor"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map_or(defaults.external_editor, str::to_string),
+            sidecar_link_main_context: value["sidecar_link_main_context"]
+                .as_bool()
+                .unwrap_or(defaults.sidecar_link_main_context),
+            show_selection_action_pill: value["show_selection_action_pill"]
+                .as_bool()
+                .unwrap_or(defaults.show_selection_action_pill),
+            editor_tab_width: value["editor_tab_width"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| EDITOR_TAB_WIDTH_CHOICES.contains(v))
+                .unwrap_or(defaults.editor_tab_width),
+            transcript_density: value["transcript_density"]
+                .as_str()
+                .and_then(TranscriptDensity::from_setting)
+                .unwrap_or(defaults.transcript_density),
+            show_turn_metadata: value["show_turn_metadata"]
+                .as_bool()
+                .unwrap_or(defaults.show_turn_metadata),
+            reduced_motion: value["reduced_motion"].as_bool(),
+            send_key: value["send_key"]
+                .as_str()
+                .and_then(SendKey::from_setting)
+                .unwrap_or(defaults.send_key),
+            post_turn_action_bar: PostTurnActionBar::from_json(&value["post_turn_action_bar"]),
+            default_workspace_mode: value["default_workspace_mode"]
+                .as_str()
+                .and_then(WorkspaceMode::from_setting)
+                .unwrap_or(defaults.default_workspace_mode),
+            worktree_checkout_submodules: value["worktree_checkout_submodules"]
+                .as_bool()
+                .unwrap_or(defaults.worktree_checkout_submodules),
+            checkpoint_enabled: value["checkpoint_enabled"]
+                .as_bool()
+                .unwrap_or(defaults.checkpoint_enabled),
+            checkpoint_max_untracked_mb: value["checkpoint_max_untracked_mb"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| CHECKPOINT_MAX_UNTRACKED_MB_CHOICES.contains(v))
+                .unwrap_or(defaults.checkpoint_max_untracked_mb),
+            diff_ignore_whitespace: value["diff_ignore_whitespace"]
+                .as_bool()
+                .unwrap_or(defaults.diff_ignore_whitespace),
+            diff_show_raw_headers: value["diff_show_raw_headers"]
+                .as_bool()
+                .unwrap_or(defaults.diff_show_raw_headers),
+            diff_wrap_lines: value["diff_wrap_lines"]
+                .as_bool()
+                .unwrap_or(defaults.diff_wrap_lines),
+            diff_max_kb: value["diff_max_kb"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| DIFF_MAX_KB_CHOICES.contains(v))
+                .unwrap_or(defaults.diff_max_kb),
+            git_executable: value["git_executable"]
+                .as_str()
+                .map(str::trim)
+                .map_or(defaults.git_executable, str::to_string),
+            confirm_delete_session: value["confirm_delete_session"]
+                .as_bool()
+                .unwrap_or(defaults.confirm_delete_session),
+            record_rpc_payloads: value["record_rpc_payloads"]
+                .as_bool()
+                .unwrap_or(defaults.record_rpc_payloads),
             plugin_values: value
                 .as_object()
                 .into_iter()
@@ -385,6 +502,23 @@ impl Settings {
     /// it. Render code calls it as `ui_px(value, cx)`.
     pub fn ui_px(&self, value: f32) -> Pixels {
         px(value * self.ui_font_scale)
+    }
+
+    pub fn checkpoint_max_untracked_bytes(&self) -> u64 {
+        u64::from(self.checkpoint_max_untracked_mb.max(1)) * 1024 * 1024
+    }
+
+    pub fn diff_max_bytes(&self) -> u64 {
+        u64::from(self.diff_max_kb.max(128)) * 1024
+    }
+
+    pub fn resolved_git_executable(&self) -> PathBuf {
+        let trimmed = self.git_executable.trim();
+        if trimmed.is_empty() {
+            PathBuf::from("git")
+        } else {
+            crate::setups::expand(trimmed)
+        }
     }
 }
 
@@ -744,6 +878,127 @@ impl AutoUpdate {
             Self::Ask => t!("settings-auto-update-ask"),
             Self::Off => t!("settings-auto-update-off"),
         }
+    }
+}
+
+/// Vertical spacing density for transcript rows (`"transcript_density"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptDensity {
+    Comfortable,
+    Compact,
+}
+
+impl TranscriptDensity {
+    pub const OPTIONS: [Self; 2] = [Self::Comfortable, Self::Compact];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+/// Composer submit key binding (`"send_key"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendKey {
+    Return,
+    ModReturn,
+}
+
+impl SendKey {
+    pub const OPTIONS: [Self; 2] = [Self::Return, Self::ModReturn];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Return => "return",
+            Self::ModReturn => "mod_return",
+        }
+    }
+}
+
+/// Default workspace isolation strategy for new Git chats (`"default_workspace_mode"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceMode {
+    Local,
+    Worktree,
+}
+
+impl WorkspaceMode {
+    pub const OPTIONS: [Self; 2] = [Self::Local, Self::Worktree];
+
+    pub fn from_setting(text: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| option.setting().eq_ignore_ascii_case(text.trim()))
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Worktree => "worktree",
+        }
+    }
+}
+
+/// Post-turn action bar visibility and per-button switches (`"post_turn_action_bar"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostTurnActionBar {
+    pub enabled: bool,
+    pub review_changes: bool,
+    pub terminal: bool,
+}
+
+impl Default for PostTurnActionBar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            review_changes: true,
+            terminal: true,
+        }
+    }
+}
+
+impl PostTurnActionBar {
+    pub fn from_json(value: &Value) -> Self {
+        let defaults = Self::default();
+        let Some(object) = value.as_object() else {
+            return defaults;
+        };
+        Self {
+            enabled: object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.enabled),
+            review_changes: object
+                .get("review_changes")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.review_changes),
+            terminal: object
+                .get("terminal")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.terminal),
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        serde_json::json!({
+            "enabled": self.enabled,
+            "review_changes": self.review_changes,
+            "terminal": self.terminal,
+        })
     }
 }
 
@@ -1440,5 +1695,130 @@ mod tests {
         assert_eq!(value["theme"], "Ayu Dark");
         assert_eq!(value["nested"]["theme"], "x");
         assert!(updated.contains("// note"));
+    }
+
+    #[test]
+    fn p0_settings_defaults_and_round_trip() {
+        let defaults = Settings::default();
+        assert!(!defaults.notifications_enabled);
+        assert_eq!(defaults.external_editor, "auto");
+        assert!(defaults.sidecar_link_main_context);
+        assert!(defaults.show_selection_action_pill);
+        assert_eq!(defaults.editor_tab_width, 4);
+        assert_eq!(defaults.transcript_density, TranscriptDensity::Comfortable);
+        assert!(defaults.show_turn_metadata);
+        assert_eq!(defaults.reduced_motion, None);
+        assert_eq!(defaults.send_key, SendKey::Return);
+        assert_eq!(
+            defaults.post_turn_action_bar,
+            PostTurnActionBar {
+                enabled: true,
+                review_changes: true,
+                terminal: true,
+            }
+        );
+        assert_eq!(defaults.default_workspace_mode, WorkspaceMode::Local);
+        assert!(defaults.worktree_checkout_submodules);
+        assert!(defaults.checkpoint_enabled);
+        assert_eq!(defaults.checkpoint_max_untracked_mb, 2);
+        assert_eq!(defaults.checkpoint_max_untracked_bytes(), 2 * 1024 * 1024);
+        assert!(!defaults.diff_ignore_whitespace);
+        assert!(!defaults.diff_show_raw_headers);
+        assert!(defaults.diff_wrap_lines);
+        assert_eq!(defaults.diff_max_kb, 2048);
+        assert_eq!(defaults.diff_max_bytes(), 2048 * 1024);
+        assert_eq!(defaults.git_executable, "");
+        assert_eq!(defaults.resolved_git_executable(), PathBuf::from("git"));
+        assert!(defaults.confirm_delete_session);
+        assert!(!defaults.record_rpc_payloads);
+
+        let mut text = DEFAULT_FILE.to_string();
+        text = set_top_level_value(&text, "notifications_enabled", &json!(true));
+        text = set_top_level_value(&text, "external_editor", &json!("cursor"));
+        text = set_top_level_value(&text, "sidecar_link_main_context", &json!(false));
+        text = set_top_level_value(&text, "show_selection_action_pill", &json!(false));
+        text = set_top_level_value(&text, "editor_tab_width", &json!(2));
+        text = set_top_level_value(&text, "transcript_density", &json!("compact"));
+        text = set_top_level_value(&text, "show_turn_metadata", &json!(false));
+        text = set_top_level_value(&text, "reduced_motion", &json!(true));
+        text = set_top_level_value(&text, "send_key", &json!("mod_return"));
+        text = set_top_level_value(
+            &text,
+            "post_turn_action_bar",
+            &PostTurnActionBar {
+                enabled: true,
+                review_changes: false,
+                terminal: true,
+            }
+            .to_json(),
+        );
+        text = set_top_level_value(&text, "default_workspace_mode", &json!("worktree"));
+        text = set_top_level_value(&text, "worktree_checkout_submodules", &json!(false));
+        text = set_top_level_value(&text, "checkpoint_enabled", &json!(false));
+        text = set_top_level_value(&text, "checkpoint_max_untracked_mb", &json!(10));
+        text = set_top_level_value(&text, "diff_ignore_whitespace", &json!(true));
+        text = set_top_level_value(&text, "diff_show_raw_headers", &json!(true));
+        text = set_top_level_value(&text, "diff_wrap_lines", &json!(false));
+        text = set_top_level_value(&text, "diff_max_kb", &json!(5120));
+        text = set_top_level_value(&text, "git_executable", &json!("/opt/homebrew/bin/git"));
+        text = set_top_level_value(&text, "confirm_delete_session", &json!(false));
+        text = set_top_level_value(&text, "record_rpc_payloads", &json!(true));
+
+        let parsed = parse(&text).unwrap();
+        assert!(parsed.notifications_enabled);
+        assert_eq!(parsed.external_editor, "cursor");
+        assert!(!parsed.sidecar_link_main_context);
+        assert!(!parsed.show_selection_action_pill);
+        assert_eq!(parsed.editor_tab_width, 2);
+        assert_eq!(parsed.transcript_density, TranscriptDensity::Compact);
+        assert!(!parsed.show_turn_metadata);
+        assert_eq!(parsed.reduced_motion, Some(true));
+        assert_eq!(parsed.send_key, SendKey::ModReturn);
+        assert!(!parsed.post_turn_action_bar.review_changes);
+        assert!(parsed.post_turn_action_bar.terminal);
+        assert_eq!(parsed.default_workspace_mode, WorkspaceMode::Worktree);
+        assert!(!parsed.worktree_checkout_submodules);
+        assert!(!parsed.checkpoint_enabled);
+        assert_eq!(parsed.checkpoint_max_untracked_mb, 10);
+        assert!(parsed.diff_ignore_whitespace);
+        assert!(parsed.diff_show_raw_headers);
+        assert!(!parsed.diff_wrap_lines);
+        assert_eq!(parsed.diff_max_kb, 5120);
+        assert_eq!(
+            parsed.resolved_git_executable(),
+            PathBuf::from("/opt/homebrew/bin/git")
+        );
+        assert!(!parsed.confirm_delete_session);
+        assert!(parsed.record_rpc_payloads);
+        assert!(text.contains("// \"system\" follows the system"));
+    }
+
+    #[test]
+    fn partial_post_turn_and_invalid_numeric_fields_fall_back_per_field() {
+        let raw = r#"{
+            // keep this comment
+            "post_turn_action_bar": { "review_changes": false },
+            "editor_tab_width": 99,
+            "checkpoint_max_untracked_mb": 0,
+            "diff_max_kb": -5,
+            "send_key": "mod_return",
+            "transcript_density": "compact"
+        }"#;
+        let parsed = parse(raw).unwrap();
+        assert!(parsed.post_turn_action_bar.enabled);
+        assert!(!parsed.post_turn_action_bar.review_changes);
+        assert!(parsed.post_turn_action_bar.terminal);
+        assert_eq!(parsed.editor_tab_width, 4);
+        assert_eq!(parsed.checkpoint_max_untracked_mb, 2);
+        assert_eq!(parsed.diff_max_kb, 2048);
+        assert_eq!(parsed.send_key, SendKey::ModReturn);
+        assert_eq!(parsed.transcript_density, TranscriptDensity::Compact);
+
+        let updated = set_top_level_value(raw, "send_key", &json!("return"));
+        assert!(updated.contains("// keep this comment"));
+        assert_eq!(
+            parse(&updated).unwrap().transcript_density,
+            TranscriptDensity::Compact
+        );
     }
 }
