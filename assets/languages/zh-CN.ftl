@@ -1283,6 +1283,140 @@ settings-preset-emerald-sub = 森林翡翠与石板灰
 notif-turn-complete = 本轮对话已完成
 notif-permission-needed = { $tool } 等待你的权限审批
 
+## 设置中心外壳与导航
+
+settings-group-personal = 个人偏好
+settings-group-extensions = 扩展生态
+settings-group-integrations = 集成与环境
+settings-group-coding = 编程与会话
+
+settings-tab-general = 通用
+settings-tab-general-sub = 语言、系统通知、外部编辑器与工作区偏好
+settings-tab-appearance = 外观与主题
+settings-tab-appearance-sub = 主题预设、排版缩放、对话密度与动效
+settings-tab-composer = 输入与默认项
+settings-tab-composer-sub = 发送快捷键、回合后操作条与默认模型/思考深度
+settings-tab-shortcuts = 快捷键
+settings-tab-shortcuts-sub = 对话、工作台与已安装插件的快捷键速查
+settings-tab-features = 特性开关
+settings-tab-features-sub = pi-rs 一等运行时特性能力门控
+settings-tab-mcp = MCP 服务
+settings-tab-mcp-sub = MCP 工具服务器管理、工具列表与 OAuth 认证
+settings-tab-skills = 技能目录
+settings-tab-skills-sub = 全局与项目级斜杠技能浏览、预览与管理
+settings-tab-plugins = 插件与扩展包
+settings-tab-plugins-sub = 应用 UI 插件、Pi 原生插件与 JS 扩展包
+settings-tab-pi-setups = Pi 与多环境
+settings-tab-pi-setups-sub = 本地与远程 SSH Pi 环境、更新、信任与 RPC 诊断
+settings-tab-providers = 模型供应商
+settings-tab-providers-sub = 供应商账号登录、API 密钥与 OAuth 认证
+settings-tab-usage-budget = 用量与预算
+settings-tab-usage-budget-sub = Token 消耗统计、每日趋势与预算门控
+settings-tab-projects = 项目洞察
+settings-tab-projects-sub = 单仓与多仓启动上下文及指令文件开销分析
+settings-tab-git = Git 与工作树
+settings-tab-git-sub = Worktree、回合检查点、Diff 视图与仓库身份
+settings-tab-permissions = 权限与规则
+settings-tab-permissions-sub = 权限模式与 Deny / Ask / Allow 工具规则
+settings-tab-sessions = 会话与存储
+settings-tab-sessions-sub = 队列策略、自动压缩、自动重试与会话存储
+
+settings-search-placeholder = 搜索设置…
+settings-search-no-results = 没有找到匹配的设置项。
+settings-setup-default = 默认环境
+settings-window-maximize = 最大化
+settings-window-restore = 还原
+settings-reload-sessions = 重新加载会话
+settings-copy-path = 复制路径
+settings-open-in-editor = 在编辑器中打开
+settings-close-preview = 关闭预览
+settings-remote-local-only-banner = 当前项目位于远程 SSH 主机“{ $host }”。本页仅编辑本地环境配置；远程主机请在“Pi 与多环境”中管理。
+
+settings-search-language = 界面语言
+settings-search-language-desc = 切换界面语言或创建自定义 .ftl 语言文件
+settings-search-notifications = 系统通知
+settings-search-notifications-desc = 回合完成或等待权限审批时发送桌面通知
+settings-search-editor = 外部编辑器
+settings-search-editor-desc = 选择“在编辑器中打开”所使用的外部应用
+settings-search-sidecar = 批注与伴随对话
+settings-search-sidecar-desc = 划词悬浮操作胶囊与伴随对话主上下文关联
+settings-search-updates = 工作区与更新
+settings-search-updates-desc = 文件标签页位置与应用自动更新策略
+settings-search-theme = 主题与预设
+settings-search-theme-desc = 浅色/深色模式与 11 套双轨主题预设
+settings-search-fonts = 排版与缩放
+settings-search-fonts-desc = 界面缩放、字体家族、缩进宽度与滚动条
+settings-search-transcript = 对话展示
+settings-search-transcript-desc = 思考过程展示、消息密度、回合元数据与减弱动效
+settings-search-send-key = 发送快捷键
+settings-search-send-key-desc = 切换 Return 或 ⌘/Ctrl+Return 发送消息
+settings-search-post-turn = 回合后操作条
+settings-search-post-turn-desc = 控制回合结束后显示的变更审阅与终端按钮
+settings-search-agent-defaults = 默认模型与思考深度
+settings-search-agent-defaults-desc = 新会话默认使用的供应商、模型与思考深度
+settings-search-shortcuts = 快捷键速查
+settings-search-shortcuts-desc = 检索内置与应用插件注册的全部快捷键
+settings-search-features = 运行时特性开关
+settings-search-features-desc = 管理 hashline、memory、subagents、schedule 等特性
+settings-search-mcp = MCP 服务器
+settings-search-mcp-desc = 配置 stdio 与 Streamable HTTP MCP 工具服务
+settings-search-skills = 技能目录
+settings-search-skills-desc = 浏览、预览与管理斜杠命令技能
+settings-search-plugins = 插件与扩展包
+settings-search-plugins-desc = 配置应用插件表单与 Pi 扩展包
+settings-search-setups = 本地 Pi 环境
+settings-search-setups-desc = 可执行路径、agent_dir、版本检测与扩展升级
+settings-search-ssh = 远程 SSH 环境
+settings-search-ssh-desc = 管理 SSH 主机与远程 Pi 实例
+settings-search-trust = 受信任项目
+settings-search-trust-desc = 查看与撤销已信任的项目工作区
+settings-search-rpc = 诊断与配置文件
+settings-search-rpc-desc = 配置文件就地预览与实时 JSON-RPC 负载录制
+settings-search-providers = 供应商账号认证
+settings-search-providers-desc = 通过 pi auth 登录、配置 API 密钥或登出
+settings-search-usage = 用量与预算
+settings-search-usage-desc = Token 消耗趋势与预算阈值管理
+settings-search-projects = 项目启动上下文
+settings-search-projects-desc = 分析 AGENTS.md、技能与启动指令上下文占用
+settings-search-worktree = Git Worktree
+settings-search-worktree-desc = 新建对话默认隔离模式与子模块自动检出
+settings-search-checkpoint = 回合检查点
+settings-search-checkpoint-desc = 隐藏 Git Ref 快照与未跟踪文件大小上限
+settings-search-diff = Diff 视图与 Git CLI
+settings-search-diff-desc = 空白字符、原始区块头、换行、体积上限与 Git 路径
+settings-search-perm-mode = 权限模式
+settings-search-perm-mode-desc = 全局默认权限模式与当前活跃会话实时切换
+settings-search-perm-rules = 声明式工具规则
+settings-search-perm-rules-desc = 编辑 Deny / Ask / Allow 工具权限规则列表
+settings-search-queue = 消息队列模式
+settings-search-queue-desc = 插话（Steering）与追问（Follow-up）队列派发策略
+settings-search-compaction = 压缩、重试与存储
+settings-search-compaction-desc = 自动压缩阈值、失败重试参数与删除会话确认
+
+settings-placeholder-features-summary = pi-rs 一等运行时特性开关将在 P1 阶段交付。
+settings-placeholder-features-b1 = 支持在全局与项目作用域切换 skills、promptTemplates、sessionTransfer、memory、subagents、schedule 与 hashline。
+settings-placeholder-features-b2 = 展示继承来源与覆盖状态，并受项目信任门控保护。
+settings-placeholder-features-b3 = 检测到上游 JS pi 时自动展示降级说明。
+
+settings-placeholder-mcp-summary = 完整的 MCP 服务管理与工具探测将在 P1 阶段交付。
+settings-placeholder-mcp-b1 = 秒开磁盘 mcp.json 并异步合并 pi mcp list 实时连接状态。
+settings-placeholder-mcp-b2 = 支持 stdio 与 Streamable HTTP 增删改及 OAuth 登录。
+settings-placeholder-mcp-b3 = 展开查看各服务暴露的工具列表、资源与错误诊断。
+
+settings-placeholder-skills-summary = 多源技能目录浏览与创作工具将在 P1 阶段交付。
+settings-placeholder-skills-b1 = 扫描全局、共享与项目技能目录并校验 frontmatter。
+settings-placeholder-skills-b2 = 支持 SKILL.md 就地预览、模板新建与安全移入回收站。
+settings-placeholder-skills-b3 = 支持切换 enableSkillCommands 斜杠自动补全开关。
+
+settings-placeholder-usage-summary = 用量观测大盘与预算门控将在 P2 阶段交付。
+settings-placeholder-usage-b1 = 只读 SQLite 用量统计、每日柱状图与滑动窗口拆分。
+settings-placeholder-usage-b2 = 预算门控与 /budget sync 校准。
+
+settings-placeholder-projects-summary = 项目启动上下文预算洞察将在 P2 阶段交付。
+settings-placeholder-projects-b1 = 分析会话启动加载的 AGENTS.md / CLAUDE.md、技能与指令文件。
+settings-placeholder-projects-b2 = 估算 Token 占用并标注单仓与子目录多仓中的遮蔽文件。
+
+
 
 
 

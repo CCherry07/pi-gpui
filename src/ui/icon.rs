@@ -14,7 +14,7 @@ const SPINNER_PERIOD: Duration = Duration::from_millis(900);
 
 /// Every icon in `pi-code` maps directly onto `gpui-icons`'s embedded Lucide
 /// 1.89.0 set so strokes, caps, and proportions match `gpuicn` everywhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconName {
     ArrowDown,
     ArrowLeft,

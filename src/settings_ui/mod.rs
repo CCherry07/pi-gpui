@@ -1,15 +1,73 @@
-//! Standalone Settings Center window (expanded in Task 9+).
+//! Standalone Settings Center window: three-platform frame, 4-group × 15-tab
+//! navigation sidebar, bilingual cross-tab search, local Setup switcher, and
+//! embedded `FilePreviewModal`.
 
-use gpui::{Context, FocusHandle, Focusable, Render, SharedString, Subscription, Window, div, prelude::*};
+pub mod components;
+pub mod nav;
+pub mod tabs;
 
-use crate::app_bridge::SettingsTab;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyBinding,
+    MouseButton, Render, ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea,
+    actions, div, prelude::*, px,
+};
+
+use crate::app_bridge::{AppBridge, RuntimeRegistry, SettingsTab};
+use crate::pi::Launch;
+use crate::settings::Settings;
+use crate::setups::SetupKey;
+use crate::text_input::TextInput;
 use crate::ui::prelude::*;
+use components::{
+    FILE_PREVIEW_MODAL_CONTEXT, FilePreviewModal, SettingsLayoutTier, render_file_preview_modal,
+    settings_remote_fallback_banner,
+};
+use nav::{SettingsGroup, all_tabs, max_content_width, search_settings, tab_meta};
+
+const SETTINGS_WINDOW_CONTEXT: &str = "SettingsWindow";
+const SIDEBAR_WIDTH: f32 = 228.;
+const TITLE_BAR_HEIGHT: f32 = 38.;
+const TRAFFIC_LIGHT_PADDING: f32 = 84.;
+
+actions!(
+    settings_window_actions,
+    [CloseSettingsWindow, FocusSettingsSearch, ClosePreviewModal]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        crate::keys::key_binding(
+            "cmd-w",
+            CloseSettingsWindow,
+            Some(SETTINGS_WINDOW_CONTEXT),
+            cx,
+        ),
+        crate::keys::key_binding(
+            "cmd-f",
+            FocusSettingsSearch,
+            Some(SETTINGS_WINDOW_CONTEXT),
+            cx,
+        ),
+        KeyBinding::new("escape", ClosePreviewModal, Some(FILE_PREVIEW_MODAL_CONTEXT)),
+    ]);
+}
 
 pub struct SettingsWindow {
     pub active_tab: SettingsTab,
-    pub focus_key: Option<SharedString>,
+    pub selected_setup: SetupKey,
+    pub search_input: Entity<TextInput>,
+    pub highlight_section: Option<SharedString>,
+    pub preview_modal: Option<FilePreviewModal>,
+    pub notice: Option<(String, Color)>,
+    pub runtime: Entity<RuntimeRegistry>,
+    sidebar_scroll: ScrollHandle,
+    content_scroll: ScrollHandle,
     focus_handle: FocusHandle,
-    _appearance_sub: Subscription,
+    _highlight_task: Task<()>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsWindow {
@@ -20,16 +78,52 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        // X11-safe: always pass `window.appearance()` inside observe_window_appearance.
-        let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
-            crate::settings::apply_theme_for(window.appearance(), cx);
-        });
-        Self {
-            active_tab: initial_tab,
-            focus_key,
-            focus_handle,
-            _appearance_sub: appearance_sub,
+        let search_input = cx.new(|cx| TextInput::single_line(t!("settings-search-placeholder"), cx));
+        let runtime = AppBridge::runtime(cx);
+
+        // Pick the active local project's setup if available, otherwise Default (`None`).
+        let selected_setup = {
+            let active_ws = runtime.read(cx).active_workspace.clone();
+            let settings = Settings::get(cx);
+            active_ws
+                .as_deref()
+                .filter(|path| !crate::remote_path::is_remote(path))
+                .and_then(|path| settings.setup_key(path))
+        };
+
+        let mut subscriptions = vec![
+            // X11-safe: always pass `window.appearance()` inside observe_window_appearance.
+            cx.observe_window_appearance(window, |_, window, cx| {
+                crate::settings::apply_theme_for(window.appearance(), cx);
+            }),
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::settings::SettingsFile>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::ui::Theme>(|_, cx| cx.notify()),
+            cx.observe(&runtime, |_, _, cx| cx.notify()),
+            cx.observe(&search_input, |_, _, cx| cx.notify()),
+        ];
+        if let Some(plugins) = runtime.read(cx).plugins.as_ref().and_then(|w| w.upgrade()) {
+            subscriptions.push(cx.observe(&plugins, |_, _, cx| cx.notify()));
         }
+
+        let mut this = Self {
+            active_tab: initial_tab,
+            selected_setup,
+            search_input,
+            highlight_section: None,
+            preview_modal: None,
+            notice: None,
+            runtime,
+            sidebar_scroll: ScrollHandle::new(),
+            content_scroll: ScrollHandle::new(),
+            focus_handle,
+            _highlight_task: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        if let Some(key) = focus_key {
+            this.pulse_highlight(key, cx);
+        }
+        this
     }
 
     pub fn select_tab(
@@ -39,25 +133,554 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.active_tab = tab;
-        self.focus_key = focus_key;
+        self.notice = None;
+        if let Some(key) = focus_key {
+            self.pulse_highlight(key, cx);
+        } else {
+            self.highlight_section = None;
+        }
         cx.notify();
+    }
+
+    pub fn pulse_highlight(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        self.highlight_section = Some(key.clone());
+        self._highlight_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1200))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.highlight_section.as_ref() == Some(&key) {
+                    this.highlight_section = None;
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn open_file_preview(
+        &mut self,
+        title: impl Into<SharedString>,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modal = FilePreviewModal::open(title, path, cx);
+        let focus = modal.view.read(cx).focus_handle(cx);
+        self.preview_modal = Some(modal);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_file_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_modal.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn selected_launch(&self, cx: &App) -> Launch {
+        Settings::get(cx).launch(&self.selected_setup)
+    }
+
+    pub fn selected_agent_dir(&self, cx: &App) -> Option<PathBuf> {
+        crate::pi_config::resolve_agent_dir(&self.selected_launch(cx))
+    }
+
+    pub fn is_section_highlighted(&self, key: &str) -> bool {
+        self.highlight_section
+            .as_deref()
+            .is_some_and(|active| active == key)
+    }
+
+    fn tab_uses_local_pi_config(tab: SettingsTab) -> bool {
+        matches!(
+            tab,
+            SettingsTab::Composer
+                | SettingsTab::Features
+                | SettingsTab::Mcp
+                | SettingsTab::Skills
+                | SettingsTab::Permissions
+                | SettingsTab::Sessions
+                | SettingsTab::UsageBudget
+                | SettingsTab::Git
+                | SettingsTab::Projects
+        )
+    }
+
+    fn persist_bounds(&self, window: &Window, cx: &mut App) {
+        let size = window.window_bounds().get_bounds().size;
+        AppBridge::save_window_state(f32::from(size.width), f32::from(size.height), self.active_tab, cx);
+    }
+
+    fn close_window(&mut self, _: &CloseSettingsWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.persist_bounds(window, cx);
+        window.remove_window();
+    }
+
+    fn focus_search(&mut self, _: &FocusSettingsSearch, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.search_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn close_preview_action(
+        &mut self,
+        _: &ClosePreviewModal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_file_preview(window, cx);
+    }
+
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let meta = tab_meta(self.active_tab);
+        let settings = Settings::get(cx);
+        let local_setups = settings.pi_setups.clone();
+        let show_setup_switcher = Self::tab_uses_local_pi_config(self.active_tab)
+            || matches!(self.active_tab, SettingsTab::PiSetups | SettingsTab::Providers);
+
+        let setup_chips = show_setup_switcher.then(|| {
+            let mut options: Vec<(SetupKey, String)> =
+                vec![(None, t!("settings-setup-default"))];
+            for setup in &local_setups {
+                options.push((Some(setup.name.clone()), setup.name.to_string()));
+            }
+            h_flex()
+                .gap(px(4.))
+                .items_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(options.into_iter().map(|(key, label)| {
+                    let active = self.selected_setup == key;
+                    let id = match &key {
+                        None => "setup-pill-default".to_string(),
+                        Some(name) => format!("setup-pill-{name}"),
+                    };
+                    Button::new(ElementId::Name(id.into()), label)
+                        .size(ButtonSize::Compact)
+                        .style(if active {
+                            ButtonStyle::Tinted(TintColor::Accent)
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_setup = key.clone();
+                            cx.notify();
+                        }))
+                }))
+        });
+
+        let window_controls = (!cfg!(target_os = "macos")).then(|| {
+            let is_maximized = window.is_maximized();
+            h_flex()
+                .gap(px(2.))
+                .items_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    IconButton::new("settings-win-min", IconName::Dash)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    IconButton::new("settings-win-max", IconName::Maximize)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(if is_maximized {
+                            t!("settings-window-restore")
+                        } else {
+                            t!("settings-window-maximize")
+                        }))
+                        .on_click(|_, window, _| window.zoom_window()),
+                )
+                .child(
+                    IconButton::new("settings-win-close", IconName::Close)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.persist_bounds(window, cx);
+                            window.remove_window();
+                        })),
+                )
+        });
+
+        h_flex()
+            .id("settings-title-bar")
+            .flex_none()
+            .w_full()
+            .h(ui_px(TITLE_BAR_HEIGHT, cx))
+            .bg(colors.title_bar_background)
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    crate::platform::start_window_drag(window);
+                }
+            })
+            .child(
+                h_flex()
+                    .w(px(SIDEBAR_WIDTH))
+                    .h_full()
+                    .pl(px(if cfg!(target_os = "macos") {
+                        TRAFFIC_LIGHT_PADDING
+                    } else {
+                        12.
+                    }))
+                    .pr(px(10.))
+                    .border_r_1()
+                    .border_color(colors.border_variant)
+                    .items_center()
+                    .child(
+                        Label::new(t!("settings-title"))
+                            .size(LabelSize::Small)
+                            .weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .px(px(16.))
+                    .gap(px(10.))
+                    .items_center()
+                    .child(
+                        Icon::new(meta.icon)
+                            .size(IconSize::Small)
+                            .color(Color::Accent),
+                    )
+                    .child(
+                        Label::new((meta.title)())
+                            .size(LabelSize::Small)
+                            .weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(div().flex_1())
+                    .children(setup_chips)
+                    .children(window_controls),
+            )
+            .into_any_element()
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let query = self.search_input.read(cx).text().trim().to_string();
+        let searching = !query.is_empty();
+
+        let body: AnyElement = if searching {
+            let hits = search_settings(&query);
+            if hits.is_empty() {
+                div()
+                    .px(px(12.))
+                    .py(px(16.))
+                    .child(
+                        Label::new(t!("settings-search-no-results"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .w_full()
+                    .gap(px(2.))
+                    .children(hits.into_iter().map(|entry| {
+                        let tab = entry.tab;
+                        let section_key = entry.section_key;
+                        let meta = tab_meta(tab);
+                        v_flex()
+                            .id(ElementId::Name(
+                                format!("search-hit-{}-{section_key}", tab.slug()).into(),
+                            ))
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.ghost_element_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.search_input.update(cx, |input, cx| input.clear(cx));
+                                this.select_tab(tab, Some(section_key.into()), cx);
+                                this.persist_bounds(window, cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(
+                                        Icon::new(meta.icon)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Accent),
+                                    )
+                                    .child(
+                                        Label::new((entry.title)())
+                                            .size(LabelSize::Small)
+                                            .weight(FontWeight::MEDIUM)
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                Label::new(format!("{} · {}", (meta.title)(), (entry.description)()))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            )
+                    }))
+                    .into_any_element()
+            }
+        } else {
+            let mut groups = v_flex().w_full().gap(px(12.));
+            for group in SettingsGroup::ALL {
+                let items = all_tabs().iter().filter(|meta| meta.group == group).map(|meta| {
+                    let tab = meta.tab;
+                    let active = self.active_tab == tab;
+                    h_flex()
+                        .id(ElementId::Name(format!("settings-nav-{}", tab.slug()).into()))
+                        .w_full()
+                        .h(ui_px(30., cx))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(active, |this| this.bg(colors.element_selected))
+                        .when(!active, |this| {
+                            this.hover(|style| style.bg(colors.ghost_element_hover))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_tab(tab, None, cx);
+                            this.persist_bounds(window, cx);
+                        }))
+                        .child(
+                            Icon::new(meta.icon)
+                                .size(IconSize::Small)
+                                .color(if active { Color::Accent } else { Color::Muted }),
+                        )
+                        .child(
+                            div().flex_1().min_w(px(0.)).child(
+                                Label::new((meta.title)())
+                                    .size(LabelSize::Small)
+                                    .weight(if active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .truncate(),
+                            ),
+                        )
+                });
+                groups = groups.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(2.))
+                        .child(
+                            div().px(px(10.)).pb(px(2.)).child(
+                                Label::new(group.label())
+                                    .size(LabelSize::XSmall)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(Color::Placeholder),
+                            ),
+                        )
+                        .children(items),
+                );
+            }
+            groups.into_any_element()
+        };
+
+        v_flex()
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .bg(colors.panel_background)
+            .border_r_1()
+            .border_color(colors.border_variant)
+            .child(
+                div().flex_none().p(px(10.)).child(
+                    h_flex()
+                        .w_full()
+                        .px(px(8.))
+                        .gap(px(6.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(colors.border_variant)
+                        .bg(colors.editor_background)
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(self.search_input.clone()))
+                        .when(searching, |this| {
+                            this.child(
+                                IconButton::new("settings-search-clear", IconName::Close)
+                                    .size(ButtonSize::Compact)
+                                    .icon_size(IconSize::XSmall)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search_input.update(cx, |input, cx| input.clear(cx));
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings-sidebar-scroll")
+                            .track_scroll(&self.sidebar_scroll)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .px(px(8.))
+                            .pb(px(14.))
+                            .child(body),
+                    )
+                    .child(Scrollbar::new(
+                        "settings-sidebar-scrollbar",
+                        self.sidebar_scroll.clone(),
+                    )),
+            )
+            .into_any_element()
     }
 }
 
 impl Focusable for SettingsWindow {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
-        div()
+        let viewport_w = f32::from(window.viewport_size().width);
+        let content_width = (viewport_w - SIDEBAR_WIDTH).max(320.);
+        let tier = SettingsLayoutTier::from_width(content_width);
+        let max_w = max_content_width(self.active_tab);
+
+        let remote_host = self
+            .runtime
+            .read(cx)
+            .active_workspace
+            .as_deref()
+            .and_then(crate::remote_path::host)
+            .map(str::to_string);
+        let remote_banner = (Self::tab_uses_local_pi_config(self.active_tab))
+            .then_some(remote_host)
+            .flatten()
+            .map(|host| {
+                let entity = cx.entity().downgrade();
+                settings_remote_fallback_banner(
+                    &host,
+                    move |window, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.select_tab(SettingsTab::PiSetups, None, cx);
+                            this.persist_bounds(window, cx);
+                        });
+                    },
+                    cx,
+                )
+            });
+
+        let settings_file_error = cx.global::<crate::settings::SettingsFile>().error.clone();
+        let error_banner = settings_file_error.map(|error| {
+            gpuicn::alert::Alert::new("settings-window-file-error")
+                .variant(gpuicn::alert::AlertVariant::Destructive)
+                .description(t!("settings-file-unreadable", error = error))
+        });
+
+        let notice_banner = self.notice.clone().map(|(text, color)| {
+            h_flex()
+                .w_full()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(colors.border_variant)
+                .bg(colors.elevated_surface_background)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(Label::new(text).size(LabelSize::Small).color(color)),
+                )
+                .child(
+                    IconButton::new("settings-notice-close", IconName::Close)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::XSmall)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                )
+        });
+
+        let tab_body = tabs::render_tab(self, self.active_tab, tier, window, cx);
+        let preview_overlay = self.preview_modal.as_ref().map(|modal| {
+            render_file_preview_modal(
+                modal,
+                |this, window, cx| this.close_file_preview(window, cx),
+                cx,
+            )
+        });
+
+        let shell = v_flex()
+            .id("settings-window-root")
+            .key_context(SETTINGS_WINDOW_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::close_window))
+            .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::close_preview_action))
+            .relative()
             .size_full()
             .bg(colors.editor_background)
             .text_color(colors.text)
-            .p(ui_px(16., cx))
-            .child(Label::new(t!("settings-title")).size(LabelSize::Large))
+            .font_family(Settings::get(cx).ui_font_family.clone())
+            .child(self.render_title_bar(window, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .child(
+                                div()
+                                    .id("settings-content-scroll")
+                                    .track_scroll(&self.content_scroll)
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div().w_full().flex().justify_center().px(px(24.)).py(px(20.)).child(
+                                            v_flex()
+                                                .w_full()
+                                                .max_w(px(max_w))
+                                                .gap(px(16.))
+                                                .children(error_banner)
+                                                .children(remote_banner)
+                                                .children(notice_banner)
+                                                .child(tab_body),
+                                        ),
+                                    ),
+                            )
+                            .child(Scrollbar::new(
+                                "settings-content-scrollbar",
+                                self.content_scroll.clone(),
+                            )),
+                    ),
+            )
+            .children(preview_overlay);
+
+        crate::window_frame::decorate(shell, window, cx)
     }
 }

@@ -1420,6 +1420,140 @@ settings-preset-emerald-sub = Forest jade & slate
 notif-turn-complete = Turn finished
 notif-permission-needed = Approval requested for { $tool }
 
+## Settings Center Shell & Navigation
+
+settings-group-personal = Personal
+settings-group-extensions = Extensions
+settings-group-integrations = Integrations
+settings-group-coding = Coding
+
+settings-tab-general = General
+settings-tab-general-sub = Language, notifications, external editor, and workspace defaults
+settings-tab-appearance = Appearance
+settings-tab-appearance-sub = Themes, typography, transcript density, and motion
+settings-tab-composer = Composer
+settings-tab-composer-sub = Send key, post-turn actions, and default model or thinking level
+settings-tab-shortcuts = Shortcuts
+settings-tab-shortcuts-sub = Keyboard shortcuts across chat, inspector, and plugins
+settings-tab-features = Features
+settings-tab-features-sub = First-party pi-rs runtime capability flags
+settings-tab-mcp = MCP
+settings-tab-mcp-sub = Model Context Protocol servers, tools, and authentication
+settings-tab-skills = Skills
+settings-tab-skills-sub = Reusable slash-command skills across global and project folders
+settings-tab-plugins = Plugins & Packages
+settings-tab-plugins-sub = App UI plugins, Pi native plugins, and JavaScript packages
+settings-tab-pi-setups = Pi & Setups
+settings-tab-pi-setups-sub = Local and SSH Pi runtimes, updates, trust, and RPC diagnostics
+settings-tab-providers = Providers
+settings-tab-providers-sub = Provider accounts, API keys, and OAuth sign-in
+settings-tab-usage-budget = Usage & Budget
+settings-tab-usage-budget-sub = Token spend tracking, limits, and budget calibration
+settings-tab-projects = Projects
+settings-tab-projects-sub = Startup context inspection across single and multi-repo workspaces
+settings-tab-git = Git
+settings-tab-git-sub = Worktrees, turn checkpoints, diff viewer, and repository identity
+settings-tab-permissions = Permissions
+settings-tab-permissions-sub = Permission modes and declarative Deny / Ask / Allow tool rules
+settings-tab-sessions = Sessions
+settings-tab-sessions-sub = Queue delivery, auto-compaction, auto-retry, and session storage
+
+settings-search-placeholder = Search settings…
+settings-search-no-results = No matching settings found.
+settings-setup-default = Default
+settings-window-maximize = Maximize
+settings-window-restore = Restore
+settings-reload-sessions = Reload Sessions
+settings-copy-path = Copy path
+settings-open-in-editor = Open in Editor
+settings-close-preview = Close preview
+settings-remote-local-only-banner = Current project is on SSH host "{ $host }". This page edits local setup config only; manage remote hosts in Pi & Setups.
+
+settings-search-language = Language
+settings-search-language-desc = Interface language and custom .ftl files
+settings-search-notifications = Desktop Notifications
+settings-search-notifications-desc = Notify when turns finish or require approval
+settings-search-editor = External Editor
+settings-search-editor-desc = Editor used for Open in Editor actions
+settings-search-sidecar = Annotations & Sidecar
+settings-search-sidecar-desc = Selection floating pill and linked Sidecar context
+settings-search-updates = Workspace & Updates
+settings-search-updates-desc = File tabs placement and automatic app updates
+settings-search-theme = Theme & Presets
+settings-search-theme-desc = Light/Dark mode and 11 dual-track theme presets
+settings-search-fonts = Typography & Scale
+settings-search-fonts-desc = UI scale, fonts, tab width, and scrollbars
+settings-search-transcript = Transcript Display
+settings-search-transcript-desc = Thinking blocks, density, turn metadata, and reduced motion
+settings-search-send-key = Send Key
+settings-search-send-key-desc = Return vs Mod+Return to send messages
+settings-search-post-turn = Post-Turn Action Bar
+settings-search-post-turn-desc = Quick Review Changes and Terminal buttons after a turn
+settings-search-agent-defaults = Default Model & Thinking
+settings-search-agent-defaults-desc = Default provider, model, and thinking level for new sessions
+settings-search-shortcuts = Keyboard Shortcuts
+settings-search-shortcuts-desc = Search all built-in and plugin shortcuts
+settings-search-features = Runtime Feature Flags
+settings-search-features-desc = Toggle hashline, memory, subagents, schedule, and more
+settings-search-mcp = MCP Servers
+settings-search-mcp-desc = Configure stdio and HTTP MCP tool servers
+settings-search-skills = Skills Catalog
+settings-search-skills-desc = Browse, preview, and create slash-command skills
+settings-search-plugins = Plugins & Packages
+settings-search-plugins-desc = Configure App Plugins and manage Pi extensions
+settings-search-setups = Local Pi Setups
+settings-search-setups-desc = Executables, agent directories, versions, and extension updates
+settings-search-ssh = Remote SSH Setups
+settings-search-ssh-desc = Manage SSH hosts and remote Pi installations
+settings-search-trust = Trusted Projects
+settings-search-trust-desc = Review and revoke trusted workspace folders
+settings-search-rpc = Diagnostics & Config Files
+settings-search-rpc-desc = Config file preview and live JSON-RPC payload recorder
+settings-search-providers = Provider Accounts
+settings-search-providers-desc = Sign in or manage API keys via pi auth
+settings-search-usage = Usage & Budget
+settings-search-usage-desc = Token metrics, spend history, and limits
+settings-search-projects = Project Startup Context
+settings-search-projects-desc = Inspect AGENTS.md, skills, and repository context budget
+settings-search-worktree = Worktrees
+settings-search-worktree-desc = Default local vs worktree mode and submodule checkout
+settings-search-checkpoint = Turn Checkpoints
+settings-search-checkpoint-desc = Hidden git-ref snapshots and max untracked size
+settings-search-diff = Diff Viewer & Git CLI
+settings-search-diff-desc = Whitespace, headers, wrapping, size cap, and git binary
+settings-search-perm-mode = Permission Mode
+settings-search-perm-mode-desc = Default and live session permission mode
+settings-search-perm-rules = Declarative Tool Rules
+settings-search-perm-rules-desc = Deny, Ask, and Allow tool rule lists
+settings-search-queue = Queue Modes
+settings-search-queue-desc = Steering and follow-up delivery modes
+settings-search-compaction = Compaction, Retry & Storage
+settings-search-compaction-desc = Auto-compaction thresholds, retries, and delete confirmation
+
+settings-placeholder-features-summary = First-party pi-rs runtime feature toggles will arrive in P1.
+settings-placeholder-features-b1 = Manage skills, promptTemplates, sessionTransfer, memory, subagents, schedule, and hashline across Global and Project scopes.
+settings-placeholder-features-b2 = Inspect inherited overrides and trust gating before modifying .pi/settings.json.
+settings-placeholder-features-b3 = Graceful degradation when running upstream JS pi.
+
+settings-placeholder-mcp-summary = Full MCP server management and tool inspection will arrive in P1.
+settings-placeholder-mcp-b1 = Instant disk read of mcp.json combined with live pi mcp list status probing.
+settings-placeholder-mcp-b2 = Add, edit, and remove stdio and Streamable HTTP servers with OAuth sign-in.
+settings-placeholder-mcp-b3 = Inspect exposed tools, resources, and error diagnostics per server.
+
+settings-placeholder-skills-summary = Multi-directory Skills browser and authoring tools will arrive in P1.
+settings-placeholder-skills-b1 = Scan agent, shared, and project skill folders with frontmatter validation.
+settings-placeholder-skills-b2 = Preview SKILL.md inline, create new skills from templates, or move obsolete skills to Trash.
+settings-placeholder-skills-b3 = Toggle enableSkillCommands for slash-command autocompletion.
+
+settings-placeholder-usage-summary = Usage analytics and budget gating will arrive in P2.
+settings-placeholder-usage-b1 = Read-only SQLite usage metrics with daily spend charts and sliding window breakdowns.
+settings-placeholder-usage-b2 = Budget thresholds and /budget sync calibration.
+
+settings-placeholder-projects-summary = Startup context budget inspection will arrive in P2.
+settings-placeholder-projects-b1 = Inspect AGENTS.md / CLAUDE.md, skills, and instruction files loaded at session start.
+settings-placeholder-projects-b2 = Estimated token footprint and shadowed-file diagnostics across single and multi-repo folders.
+
+
 
 
 
