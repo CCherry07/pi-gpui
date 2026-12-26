@@ -136,6 +136,13 @@ pub struct SettingsWindow {
     pub budget_metric: tabs::usage_budget::BudgetMetricMode,
     pub budget_rule_editor: Option<tabs::usage_budget::BudgetRuleEditorState>,
     pub budget_sync_modal: Option<tabs::usage_budget::BudgetSyncModalState>,
+    pub projects_slot: ConfigLoadSlot<crate::pi_config::project_insights::ProjectInsightsSnapshot>,
+    pub projects_selected_root: Option<PathBuf>,
+    pub projects_focused_subrepo: Option<PathBuf>,
+    pub projects_session_sort: tabs::projects::ProjectSessionSort,
+    pub projects_sessions_show_all: bool,
+    pub projects_skill_filter: tabs::projects::ProjectSkillFilter,
+    pub projects_skill_search_input: Entity<TextInput>,
     pub git_env_cache: Option<crate::pi_config::git_env::GitEnvInfo>,
     pub gh_env_cache: Option<crate::pi_config::git_env::GhEnvInfo>,
     pub git_probing: bool,
@@ -171,6 +178,7 @@ pub struct SettingsWindow {
     _modes_task: Task<()>,
     _budget_task: Task<()>,
     _budget_sync_task: Task<()>,
+    _projects_task: Task<()>,
     _git_probe_task: Task<()>,
     _git_repos_task: Task<()>,
     _git_identity_task: Task<()>,
@@ -208,6 +216,9 @@ impl SettingsWindow {
             TextInput::single_line(t!("settings-shortcuts-filter-placeholder"), cx)
         });
         let skills_search_input = cx.new(|cx| {
+            TextInput::single_line(t!("settings-skills-search-placeholder"), cx)
+        });
+        let projects_skill_search_input = cx.new(|cx| {
             TextInput::single_line(t!("settings-skills-search-placeholder"), cx)
         });
         let native_plugin_install_input = cx.new(|cx| {
@@ -282,6 +293,7 @@ impl SettingsWindow {
                     SettingsTab::Features => this.load_features_async(false, cx),
                     SettingsTab::Mcp => this.load_mcp_async(false, cx),
                     SettingsTab::Skills => this.load_skills_async(false, cx),
+                    SettingsTab::Projects => this.load_projects_insights_async(false, cx),
                     SettingsTab::Plugins => match this.plugin_track {
                         tabs::plugins::PluginTrack::PiNativePlugins => {
                             this.load_native_plugins_async(false, cx);
@@ -304,6 +316,7 @@ impl SettingsWindow {
             cx.observe(&search_input, |_, _, cx| cx.notify()),
             cx.observe(&shortcuts_filter_input, |_, _, cx| cx.notify()),
             cx.observe(&skills_search_input, |_, _, cx| cx.notify()),
+            cx.observe(&projects_skill_search_input, |_, _, cx| cx.notify()),
             cx.observe(&npm_gallery_search_input, |this, _, cx| {
                 if this.active_tab == SettingsTab::Plugins
                     && this.plugin_track == tabs::plugins::PluginTrack::PiJsPackages
@@ -409,6 +422,13 @@ impl SettingsWindow {
             budget_metric: tabs::usage_budget::BudgetMetricMode::Cost,
             budget_rule_editor: None,
             budget_sync_modal: None,
+            projects_slot: ConfigLoadSlot::default(),
+            projects_selected_root: None,
+            projects_focused_subrepo: None,
+            projects_session_sort: tabs::projects::ProjectSessionSort::Recent,
+            projects_sessions_show_all: false,
+            projects_skill_filter: tabs::projects::ProjectSkillFilter::All,
+            projects_skill_search_input,
             git_env_cache: None,
             gh_env_cache: None,
             git_probing: false,
@@ -441,6 +461,7 @@ impl SettingsWindow {
             _modes_task: Task::ready(()),
             _budget_task: Task::ready(()),
             _budget_sync_task: Task::ready(()),
+            _projects_task: Task::ready(()),
             _git_probe_task: Task::ready(()),
             _git_repos_task: Task::ready(()),
             _git_identity_task: Task::ready(()),
@@ -483,6 +504,7 @@ impl SettingsWindow {
             SettingsTab::Permissions => self.load_permissions_async(force, cx),
             SettingsTab::Sessions => self.load_session_modes_async(force, cx),
             SettingsTab::UsageBudget => self.load_budget_async(force, cx),
+            SettingsTab::Projects => self.load_projects_insights_async(force, cx),
             SettingsTab::Git => {
                 if force || (self.git_env_cache.is_none() && !self.git_probing) {
                     self.probe_git_and_gh(cx);
@@ -2378,6 +2400,99 @@ impl SettingsWindow {
                             modal.running = false;
                             modal.error = Some(err);
                         }
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub fn effective_projects_root(&self, cx: &App) -> Option<PathBuf> {
+        let local_workspaces: Vec<PathBuf> = self
+            .runtime
+            .read(cx)
+            .workspaces
+            .iter()
+            .filter(|path| !crate::remote_path::is_remote(path))
+            .cloned()
+            .collect();
+        if let Some(selected) = &self.projects_selected_root
+            && local_workspaces.contains(selected)
+        {
+            return Some(selected.clone());
+        }
+        self.active_local_project(cx)
+            .or_else(|| local_workspaces.into_iter().next())
+    }
+
+    pub fn load_projects_insights_async(&mut self, force: bool, cx: &mut Context<Self>) {
+        let agent_dir = self.selected_agent_dir(cx);
+        let project_root = self.effective_projects_root(cx);
+        let focused = self.projects_focused_subrepo.clone();
+        let cache_key = match (&agent_dir, &project_root) {
+            (Some(a), Some(p)) => {
+                let focus_tag = focused
+                    .as_ref()
+                    .map(|f| f.display().to_string())
+                    .unwrap_or_default();
+                Some(PathBuf::from(format!(
+                    "{}|{}|{focus_tag}",
+                    a.display(),
+                    p.display()
+                )))
+            }
+            _ => None,
+        };
+        if !force && self.projects_slot.dir == cache_key && self.projects_slot.value.is_some() {
+            return;
+        }
+        let token = self.projects_slot.begin(cache_key.clone());
+        let git_exec = Settings::get(cx)
+            .resolved_git_executable()
+            .display()
+            .to_string();
+        let launches = crate::sessions::launches();
+        let bg = cx.background_spawn(async move {
+            match (agent_dir, project_root) {
+                (Some(a), Some(p)) => Ok(crate::pi_config::project_insights::analyze(
+                    &a,
+                    &p,
+                    focused.as_deref(),
+                    &git_exec,
+                    &launches,
+                )),
+                (None, _) => Err("no local agent directory available".to_string()),
+                (_, None) => Err("no local project selected".to_string()),
+            }
+        });
+        self._projects_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.projects_slot.finish(token, cache_key, res) {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn trust_project_path(&mut self, project: PathBuf, cx: &mut Context<Self>) {
+        let Some(agent_dir) = self.selected_agent_dir(cx) else {
+            return;
+        };
+        let bg = cx.background_spawn(async move {
+            crate::trust::set_decision(&project, &agent_dir, Some(true))
+                .map_err(|error| error.to_string())
+        });
+        self._trust_task = cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => {
+                        this.notice = Some((t!("settings-project-trusted-notice"), Color::Success));
+                        this.refresh_tab_data_forced(cx);
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, Color::Warning));
                     }
                 }
                 cx.notify();

@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod permissions;
 pub mod pi_setups;
 pub mod plugins;
+pub mod projects;
 pub mod providers;
 pub mod remote_setups_section;
 pub mod sessions;
@@ -44,16 +45,6 @@ pub fn render_tab(
         SettingsTab::Mcp => mcp::render(this, window, cx),
         SettingsTab::Skills => skills::render(this, window, cx),
         SettingsTab::UsageBudget => usage_budget::render(this, window, cx),
-        SettingsTab::Projects => settings_placeholder_page(
-            tab,
-            "P2",
-            t!("settings-tab-projects"),
-            t!("settings-placeholder-projects-summary"),
-            vec![
-                t!("settings-placeholder-projects-b1"),
-                t!("settings-placeholder-projects-b2"),
-            ],
-            cx,
-        ),
+        SettingsTab::Projects => projects::render(this, window, cx),
     }
 }
